@@ -21,7 +21,7 @@ mkdir -p "$out"
 
 # The DIAG helper: a dynamic Android executable (it loads the vendor's libdiag.so at run time). One source file with
 # its diag_*.h parts; diag_layouts.h is written by layouts/gen_layouts.py and committed.
-"$bin/aarch64-linux-android28-clang" -O2 -s -Wall -Wextra -o "$out/efira-diagd" "$here/efira-diagd.c" -ldl -lm
+"$bin/aarch64-linux-android28-clang" -O2 -s -D_GNU_SOURCE -Wall -Wextra -o "$out/efira-diagd" "$here/efira-diagd.c" -ldl -lm
 
 # The Shannon helper (Samsung Exynos modems): a plain Android executable.
 "$bin/aarch64-linux-android28-clang" -O2 -s -Wall -o "$out/efira-sdmd" "$here/efira-sdmd.c"
