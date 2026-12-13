@@ -62,6 +62,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <sys/un.h>
@@ -82,6 +83,8 @@ int modem_self(int fd, struct sockaddr_qrtr *self);
 ssize_t modem_send(int fd, const void *p, size_t n, const struct sockaddr_qrtr *to);
 ssize_t modem_recv(int fd, void *p, size_t n, int wait_ms);
 int64_t modem_clock(void);
+#define legacy 0
+#define legacy_lookup(fd, service, where) 0
 #else
 #include <linux/qrtr.h>
 #endif
@@ -184,15 +187,52 @@ static int64_t mono_ms(void) {
 /* ── the modem's side: QRTR ───────────────────────────────────────────────────────────────────────────────────────── */
 
 #ifndef EFIRA_HOST_TEST
-static int modem_socket(void) { return socket(AF_QIPCRTR, SOCK_DGRAM | SOCK_CLOEXEC, 0); }
+/* A 4.x kernel has no QRTR, only the older IPC router: the same QMI, with other addresses and a lookup ioctl. */
+#define AF_MSM_IPC 27
+#define MSM_IPC_ADDR_ID 2 /* an address made of a node and a port */
+struct sockaddr_msm { unsigned short family; struct { unsigned char type; uint32_t node, port; } id; unsigned char pad; };
+static int legacy;
+
+static int modem_socket(void) {
+    int fd = legacy ? -1 : socket(AF_QIPCRTR, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd < 0 && (legacy || errno == EAFNOSUPPORT)) {
+        legacy = 1;
+        fd = socket(AF_MSM_IPC, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    }
+    return fd;
+}
+
+/* The same choice as find_service's, from the router's list (the kernel's server_lookup_args). */
+static int legacy_lookup(int fd, uint32_t service, struct sockaddr_qrtr *where) {
+    struct { uint32_t service, instance; int room, found; uint32_t mask; struct { uint32_t node, port, service, instance; } srv[8]; } a;
+    memset(&a, 0, sizeof a);
+    a.service = service;
+    a.room = 8;
+    if (ioctl(fd, _IOWR(0xC3, 2, uint32_t[5]), &a) < 0) return 0;
+    int found = 0;
+    for (int i = 0; i < a.found && i < 8; i++) {
+        int own = (a.srv[i].instance >> 8) == 0;
+        if (!a.srv[i].port || found == 2 || (found && !own)) continue;
+        memset(where, 0, sizeof *where);
+        where->sq_family = AF_QIPCRTR;
+        where->sq_node = a.srv[i].node;
+        where->sq_port = a.srv[i].port;
+        found = own ? 2 : 1;
+    }
+    return found;
+}
+
 static int modem_close(int fd) { return close(fd); }
 
 static int modem_self(int fd, struct sockaddr_qrtr *self) {
     socklen_t n = sizeof *self;
+    if (legacy) return memset(self, 0, sizeof *self), 0;
     return getsockname(fd, (struct sockaddr *)self, &n);
 }
 
 static ssize_t modem_send(int fd, const void *p, size_t n, const struct sockaddr_qrtr *to) {
+    struct sockaddr_msm m = { AF_MSM_IPC, { MSM_IPC_ADDR_ID, to->sq_node, to->sq_port }, 0 };
+    if (legacy) return sendto(fd, p, n, 0, (const struct sockaddr *)&m, sizeof m);
     /* No flags: a QRTR socket takes none but MSG_DONTWAIT and refuses the send otherwise. */
     return sendto(fd, p, n, 0, (const struct sockaddr *)to, sizeof *to);
 }
@@ -235,7 +275,8 @@ static int find_service(uint32_t service, struct sockaddr_qrtr *where) {
     struct sockaddr_qrtr self;
     memset(&self, 0, sizeof self);
     int found = 0;
-    if (modem_self(fd, &self) == 0) {
+    if (legacy) found = legacy_lookup(fd, service, where);
+    else if (modem_self(fd, &self) == 0) {
         struct sockaddr_qrtr names = self;
         names.sq_port = QRTR_PORT_CTRL;
         struct qrtr_ctrl_pkt ask;
@@ -865,7 +906,7 @@ int main(int argc, char **argv) {
     int there = 0;
     for (int64_t until = mono_ms() + STARTUP_WAIT_MS; !(there = find_service(NAS, &network)) && mono_ms() < until;) usleep(300000);
     if (!there) {
-        fprintf(stderr, "no QMI network service: not a Qualcomm modem, or QRTR is out of reach\n");
+        fprintf(stderr, "no QMI network service: not a Qualcomm modem, or neither QRTR nor the IPC router is within reach\n");
         return 3;
     }
     signal(SIGPIPE, SIG_IGN);
