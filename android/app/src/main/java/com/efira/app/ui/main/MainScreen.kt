@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -93,7 +95,16 @@ fun MainScreen(services: EfiraApp.Services, darkTheme: Boolean, onMapDarkness: (
     // Never hidden over Settings: the bar is the only way back.
     val navShift by animateFloatAsState(if (!settingsOpen && (fullScreen || barAway)) 1f else 0f, spring(dampingRatio = 0.85f, stiffness = 380f), label = "nav")
     val bottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val navBottom = maxOf(12.dp, bottomInset + 4.dp)
+    // Tabletop posture (a Flip half folded on a table): the pages stay above the fold, the bar in the middle of the half
+    // below it, nothing on the fold.
+    val tabletop = com.efira.app.ui.LocalFold.current?.takeIf { it.tabletop }
+    // A fold top to bottom inside the window: the bar moves off it, into the right half.
+    val sideFold = com.efira.app.ui.LocalFold.current?.takeIf { it.vertical && it.right > 0 && it.right < androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.width }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val windowHeight = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.height
+    val aboveFold = tabletop?.let { with(density) { it.top.toDp() } }
+    val belowFold = tabletop?.let { with(density) { (windowHeight - it.bottom).coerceAtLeast(0).toDp() } }
+    val navBottom = maxOf(12.dp, bottomInset + 4.dp, belowFold?.let { (it - 42.dp) / 2 } ?: 0.dp)
     val modalBlur by animateFloatAsState(if (modalHost.anyVisible) 1f else 0f, tween(if (modalHost.anyVisible) 200 else 160), label = "modal-blur")
 
     // The map engine is created when its section first opens (or the map first stands beside the modem pages), then kept.
@@ -153,6 +164,7 @@ fun MainScreen(services: EfiraApp.Services, darkTheme: Boolean, onMapDarkness: (
             },
           ) {
           // What the shutter captures; not the bar or sheets
+          Box(if (aboveFold != null) Modifier.fillMaxWidth().height(aboveFold) else Modifier.fillMaxSize()) {
           com.efira.app.ui.shot.ShotSource(shutter) {
             if (engine != null && mapHost != null) ModemOnlyMap(engine, mapHost, services, mapOnScreen, modemMap, mapGlass, modalHost.anyVisible, darkTheme) { underDarkness = it }
             // Map credits, under the map's panels and menus
@@ -180,6 +192,7 @@ fun MainScreen(services: EfiraApp.Services, darkTheme: Boolean, onMapDarkness: (
             }
             }
           }
+          }
             CompositionLocalProvider(LocalGlass provides com.efira.app.ui.shot.stillGlass(shutter, topGlass)) {
             FloatingNav(
                 onModem = { modemNav.section = com.efira.app.ui.modem.ModemSection.MODEM },
@@ -194,6 +207,8 @@ fun MainScreen(services: EfiraApp.Services, darkTheme: Boolean, onMapDarkness: (
                     .align(Alignment.BottomCenter)
                     .graphicsLayer {
                         translationY = navShift * 120.dp.toPx()
+                        // A fold top to bottom (an unfolded Fold upright): centred in the right half, off the fold.
+                        translationX = sideFold?.let { it.right / 2f } ?: 0f
                         alpha = 1f - navShift
                     },
             )

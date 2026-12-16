@@ -22,6 +22,15 @@ import kotlin.math.roundToInt
 /** Window width (dp) from which the modem pages stand in columns: Material's expanded width class. */
 internal const val WIDE_FROM_DP = 840
 
+/**
+ * Window width (dp) from which the cell table and one page stand side by side, split in the middle or at a fold:
+ * Material's medium width class, as an unfolded Fold upright (about 670–750 dp).
+ */
+internal const val MEDIUM_FROM_DP = 600
+
+/** Least width of either half there, in dp at page scale 1. */
+private const val MEDIUM_LEAST_DP = 320f
+
 /** The modem column (serving panel and cell table) takes this share of the window, within the bounds below. */
 private const val MODEM_SHARE = 0.36f
 
@@ -43,7 +52,7 @@ internal const val COLUMNS_SWITCH_MS = 220
 
 /** How the modem page stands in a window; the narrow one is the phone's. */
 internal data class Arrangement(
-    /** At least [WIDE_FROM_DP] wide. */
+    /** At least [MEDIUM_FROM_DP] wide, with the pages in columns. */
     val wide: Boolean = false,
     /** The map in a column at the right. */
     val map: Boolean = false,
@@ -66,9 +75,24 @@ internal fun mapColumnDp(width: Float): Float = (width * MAP_SHARE).coerceIn(MAP
 internal fun modemColumnDp(width: Float, content: Float, scale: Float): Float =
     (width * MODEM_SHARE).coerceIn(MODEM_LEAST_DP * scale, MODEM_MOST_DP * scale).coerceAtMost(content - PAGE_LEAST_DP * scale)
 
-/** The arrangement of a window [width] dp wide, pages at [scale]; [mapOffered]: the host can show the map beside them. */
-internal fun arrangement(width: Float, scale: Float, mapOffered: Boolean): Arrangement {
-    if (width < WIDE_FROM_DP) return Arrangement()
+/**
+ * Where a [width] dp window narrower than [WIDE_FROM_DP] splits into the cell table's column and the pager's: at a fold
+ * ([fold], dp from the left) in book posture, else in the middle.
+ */
+internal fun mediumSplitDp(width: Float, fold: Float?): Float = fold?.takeIf { it > 0f && it < width } ?: (width / 2)
+
+/**
+ * The arrangement of a window [width] dp wide, pages at [scale]; [mapOffered]: the host can show the map beside them.
+ * [fold]: where a fold in book posture crosses the window, dp from the left.
+ */
+internal fun arrangement(width: Float, scale: Float, mapOffered: Boolean, fold: Float? = null): Arrangement {
+    if (width < MEDIUM_FROM_DP) return Arrangement()
+    if (width < WIDE_FROM_DP) {
+        // No room for the map beside; it stays its own section.
+        val split = mediumSplitDp(width, fold)
+        val fits = minOf(split, width - split) >= MEDIUM_LEAST_DP * scale
+        return if (fits) Arrangement(wide = true, pinned = true, columns = 1) else Arrangement()
+    }
     val content = if (mapOffered) width - mapColumnDp(width) else width
     val page = PAGE_LEAST_DP * scale
     val pinned = content >= MODEM_LEAST_DP * scale + page
@@ -96,6 +120,9 @@ internal class WideColumns(start: Arrangement, private val scale: () -> Float) {
     /** The sections' width in px, set at layout. */
     var width by mutableIntStateOf(0)
 
+    /** Where a fold in book posture crosses the window, dp from the left; null without one. */
+    var foldDp by mutableStateOf<Float?>(null)
+
     /** Paged columns side by side; 1 in a narrow window. */
     var columns by mutableIntStateOf(start.columns)
 
@@ -112,6 +139,8 @@ internal class WideColumns(start: Arrangement, private val scale: () -> Float) {
     fun modemPx(density: Density): Int {
         val content = contentPx(density)
         if (!pinned || width <= 0) return content
+        val dp = width / density.density
+        if (dp < WIDE_FROM_DP) return (mediumSplitDp(dp, foldDp) * density.density).roundToInt().coerceIn(0, content)
         val scale = scale()
         return (modemColumnDp(width / density.density, content / density.density, scale) * density.density).roundToInt().coerceIn(0, content)
     }
@@ -123,6 +152,7 @@ internal class WideColumns(start: Arrangement, private val scale: () -> Float) {
     fun cardPx(density: Density): Int {
         if (!wide || width <= 0) return width
         val dp = width / density.density
+        if (dp < WIDE_FROM_DP) return (mediumSplitDp(dp, foldDp) * density.density).roundToInt().coerceAtMost(width)
         return ((dp * MODEM_SHARE).coerceIn(MODEM_LEAST_DP * scale(), MODEM_MOST_DP * scale()) * density.density).roundToInt().coerceAtMost(width)
     }
 

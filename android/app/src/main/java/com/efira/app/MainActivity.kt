@@ -34,6 +34,8 @@ import com.efira.app.modem.ModemState
 import com.efira.app.modem.SimControl
 import com.efira.app.core.EnglishOnly
 import com.efira.app.ui.AppRoot
+import com.efira.app.ui.LocalFold
+import com.efira.app.ui.currentFold
 import com.efira.app.ui.settings.HiddenIds
 import com.efira.app.ui.settings.ScreenshotCover
 import com.efira.app.ui.settings.screenshotCover
@@ -136,6 +138,8 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val status by updater.status.collectAsStateWithLifecycle()
+            // The fold's place and posture on a foldable (ui/Fold).
+            val fold = currentFold()
             // Held until Android replaces the app; opens anyway if the install fails or hangs.
             var held by remember { mutableStateOf(updating) }
             LaunchedEffect(status) { if (held && status !is UpdateStatus.Installing) held = false }
@@ -171,7 +175,7 @@ class MainActivity : ComponentActivity() {
                     ) {
                         // Overscroll stretch moves text without reporting where, so screenshot covers would lag behind.
                         val overscroll = LocalOverscrollFactory.current.takeUnless { cover != null && HiddenIds.inScreenshots }
-                        CompositionLocalProvider(LocalOverscrollFactory provides overscroll) {
+                        CompositionLocalProvider(LocalOverscrollFactory provides overscroll, LocalFold provides fold) {
                             AppRoot(
                                 services = app.services,
                                 launched = !splashUp,

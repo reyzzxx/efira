@@ -195,6 +195,8 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.0")
+    // Foldables: window size and the fold's place and posture (book, tabletop), Google's recommended adaptive API.
+    implementation("androidx.compose.material3.adaptive:adaptive:1.3.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
 
     // Map: MapLibre (native).

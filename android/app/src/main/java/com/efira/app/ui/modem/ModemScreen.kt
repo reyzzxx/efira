@@ -295,9 +295,16 @@ private fun ModemPage(
         follow(spring, { scaleSet.value * 100 }) { shownScale.floatValue = it / 100 }
     }
     // A wide window (a tablet, a desktop window, a phone on its side) puts the pages in columns (WideColumns).
-    val windowDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
-    val wanted = arrangement(windowDp.toFloat(), scale, mapOffered)
+    // The window's own size (not the configuration's), as Google recommends for foldables and multi-window; in dp at
+    // the display's density.
+    val displayDensity = context.resources.displayMetrics.density
+    val windowDp = (androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.width / displayDensity).toInt()
+    // A foldable in book posture splits the columns at its fold, so nothing straddles it.
+    val fold = com.efira.app.ui.LocalFold.current?.takeIf { it.book }
+    val foldDp = fold?.let { (it.left + it.right) / 2 / displayDensity }
+    val wanted = arrangement(windowDp.toFloat(), scale, mapOffered, foldDp)
     val columns = remember { WideColumns(wanted) { shownScale.floatValue } }
+    SideEffect { columns.foldDp = foldDp }
     // A new column count with the same arrangement only moves the columns' widths.
     SideEffect { if (columns.shown.like(wanted)) columns.columns = wanted.columns }
     LaunchedEffect(wanted.wide, wanted.map, wanted.pinned) {
@@ -611,6 +618,8 @@ private fun ModemPage(
     val barGone by androidx.compose.animation.core.animateFloatAsState(if (barAway) 1f else 0f, spring(dampingRatio = 1f, stiffness = 380f), label = "bar gone")
     val overBar = maxOf(12.dp, WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 4.dp) + 48.dp * (1f - barGone)
     var dots by remember { mutableStateOf<PageDots?>(null) }
+    // In columns, the left column's own dots: it swipes through the pages too.
+    var leftDots by remember { mutableStateOf<PageDots?>(null) }
     // The list pages' scroll states by page index, for the arrow to the newest beside the dots (NewestArrow).
     val listArrows = remember { mutableStateMapOf<Int, ListAt>() }
     var topBarBottom by remember { mutableFloatStateOf(0f) }
@@ -876,7 +885,12 @@ private fun ModemPage(
                                                 ?: if (pinned) besideCells.also { placed[0] = it } else paged.indexOf(ModemPage.CELLS).coerceAtLeast(0),
                                         ) { paged.size }
                                     }
+                                    // In columns, the left column swipes through all the pages too, starting on the cell table.
+                                    val leftPager = key(state.source) {
+                                        rememberPagerState(initialPage = pages.indexOf(ModemPage.CELLS).coerceAtLeast(0)) { pages.size }
+                                    }
                                     val currentPages by rememberUpdatedState(paged)
+                                    val allPages by rememberUpdatedState(pages)
                                     // On return from another section, adjacent pages compose only after the page
                                     // appears: composing them up front doubles its first frame (45–55 ms on a Tensor G4)
                                     // and stalls the crossfade.
@@ -895,8 +909,9 @@ private fun ModemPage(
                                         }
                                     }
                                     // Per-message updates only while Signaling or Events is near (listsNear).
-                                    LaunchedEffect(pager) {
-                                        snapshotFlow { pager.currentPage.let { at -> (at - 1..at + columns.columns).any { currentPages.getOrNull(it).let { page -> page == ModemPage.SIGNALLING || page == ModemPage.EVENTS } } } }
+                                    LaunchedEffect(pager, leftPager, pinned) {
+                                        fun near(list: List<ModemPage>, at: Int, span: Int) = (at - 1..at + span).any { list.getOrNull(it).let { page -> page == ModemPage.SIGNALLING || page == ModemPage.EVENTS } }
+                                        snapshotFlow { near(currentPages, pager.currentPage, columns.columns) || pinned && near(allPages, leftPager.currentPage, 1) }
                                             .collect { listsNear = it }
                                     }
                                     DisposableEffect(Unit) { onDispose { listsNear = false } }
@@ -910,23 +925,28 @@ private fun ModemPage(
                                         val bottomAt = remember { { at: Float -> (150.dp - 48.dp * barGone + barRoom.value) / at } }
                                         // One page: the pager's at [index], or with [index] -1 the cell table in the modem column.
                                         @Composable
-                                        fun PageFrame(index: Int, page: ModemPage) {
+                                        fun PageFrame(index: Int, page: ModemPage, owner: androidx.compose.foundation.pager.PagerState = pager, leftSide: Boolean = false) {
+                                                // Pages in view at once in this pager: the left column's shows one.
+                                                val span = if (leftSide) 1 else columns.columns
                                                 // While the size moves, only the pages in view follow it frame by frame;
                                                 // those beside them, out of sight, take the new size at once: laying out
                                                 // three on every frame costs ~2.5× and drops frames.
-                                                val inView by remember(index) { derivedStateOf { index < 0 || index - pager.currentPage in 0 until columns.columns } }
+                                                val inView by remember(index, owner, span) { derivedStateOf { index < 0 || index - owner.currentPage in 0 until span } }
                                                 val drawn = if (inView) shownScale.floatValue else scale
                                                 val pageDensity = remember(screenDensity, drawn) { Density(screenDensity.density * drawn, screenDensity.fontScale) }
                                                 val side = 12.dp / drawn
                                                 // The same gap above every heading, so it doesn't jump in a swipe; the cell
                                                 // table starts with rows, so it gets more. Both below the room the pages
                                                 // reach up under the panel (underPanel); in columns the pager has no panel over it.
-                                                val under = if (pinned && index >= 0) 0.dp else UNDER_PANEL / drawn
+                                                val under = if (pinned && index >= 0 && !leftSide) 0.dp else UNDER_PANEL / drawn
                                                 val pageTop = 8.dp + under
                                                 val cellsTop = 14.dp + under
                                                 val pageBottom = remember(inView) { if (inView) ({ bottomAt(shownScale.floatValue) }) else ({ bottomAt(scaleSet.value) }) }
                                                 val listPadding = remember(side, pageTop, pageBottom) { RoomPadding(side, pageTop, pageBottom) }
-                                                val arrow = remember(index) { { at: ListAt, on: Boolean -> if (on) listArrows[index] = at else if (listArrows[index] === at) listArrows.remove(index) } }
+                                                // The newest-message arrow follows the right-hand pager only.
+                                                val arrow = remember(index, leftSide) {
+                                                    { at: ListAt, on: Boolean -> if (leftSide) Unit else if (on) listArrows[index] = at else if (listArrows[index] === at) listArrows.remove(index) }
+                                                }
                                                 CompositionLocalProvider(LocalDensity provides pageDensity, LocalPageResizing provides (kotlin.math.abs(drawn - scale) > 0.0005f)) { MatrixNamesPage {
                                                 when (page) {
                                                     // These two lists scroll themselves.
@@ -935,14 +955,14 @@ private fun ModemPage(
                                                     else -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState().also { scroll ->
                                                         // A page left for another starts at its top when swiped back to; the
                                                         // jump is made once the swipe has settled elsewhere, out of sight.
-                                                        LaunchedEffect(pager.settledPage) { if (index >= 0 && index - pager.settledPage !in 0 until columns.columns && scroll.value != 0) scroll.scrollTo(0) }
+                                                        LaunchedEffect(owner.settledPage) { if (index >= 0 && index - owner.settledPage !in 0 until span && scroll.value != 0) scroll.scrollTo(0) }
                                                     }).padding(horizontal = side).padding(top = if (page == ModemPage.CELLS) cellsTop else pageTop).bottomRoom(pageBottom)) {
                                                         // Why diagnostics are missing is only known for the live modem.
                                                         val problem = if (holding) null else services.modem.diagProblem
                                                         // Adjacent pages keep their reading until a swipe starts
                                                         // instead of redrawing four times a second (root), and drop
                                                         // it with its session (a closed log's tracks).
-                                                        val live = inView || pager.isScrollInProgress
+                                                        val live = inView || owner.isScrollInProgress
                                                         val kept = remember(pagesFrom) { arrayOfNulls<Any>(3) }
                                                         if (live || kept[0] == null) {
                                                             kept[0] = sim
@@ -1083,7 +1103,12 @@ private fun ModemPage(
                                                     drawRect(line, Offset(size.width - stroke, UNDER_PANEL.toPx()), Size(stroke, size.height))
                                                 },
                                             ) {
-                                                ModemSized(scale, custom, taStepM, chartSpan) { PageFrame(-1, ModemPage.CELLS) }
+                                                ModemSized(scale, custom, taStepM, chartSpan) {
+                                                    HorizontalPager(
+                                                        leftPager, Modifier.fillMaxSize(), beyondViewportPageCount = sidePages,
+                                                        key = { pages.getOrElse(it) { ModemPage.CELLS } },
+                                                    ) { index -> PageFrame(index, pages.getOrElse(index) { ModemPage.CELLS }, leftPager, leftSide = true) }
+                                                }
                                             }
                                         }
                                         Box(Modifier.weight(1f).fillMaxHeight().then(if (pinned) Modifier.clipToBounds() else Modifier.underPanel(head))) {
@@ -1098,6 +1123,9 @@ private fun ModemPage(
                                     val pageDots = PageDots(paged.size, pager, pageSetOf(state.source, sim, l1), state.source, l1, span = columns.columns)
                                     SideEffect { dots = pageDots }
                                     DisposableEffect(Unit) { onDispose { dots = null } }
+                                    val leftPageDots = if (pinned) PageDots(pages.size, leftPager, pageSetOf(state.source, sim, l1), state.source, l1) else null
+                                    SideEffect { leftDots = leftPageDots }
+                                    DisposableEffect(Unit) { onDispose { leftDots = null } }
                                 }
                             }
                         }
@@ -1117,9 +1145,27 @@ private fun ModemPage(
             if (nav.section == ModemSection.MODEM) {
             dots?.takeIf { speedFold >= 1f && scriptPopup.fold >= 1f }?.let {
                 // Over the floating bar in columns too; they fade as the pages do when the layout switches.
-                PageDotsRow(it, Modifier.align(Alignment.BottomCenter).padding(bottom = overBar - DOTS_TOUCH).offset { IntOffset(0, -barRoom.value.roundToPx()) }.graphicsLayer { alpha = columns.fade.value }) {
+                // In columns, each column's dots stand centred under it, not across both (and the fold).
+                PageDotsRow(
+                    it,
+                    Modifier.align(Alignment.BottomCenter).padding(bottom = overBar - DOTS_TOUCH).offset {
+                        val x = if (columns.pinned && columns.width > 0) columns.modemPx(this) + columns.pagerPx(this) / 2 - columns.width / 2 else 0
+                        IntOffset(x, -barRoom.value.roundToPx())
+                    }.graphicsLayer { alpha = columns.fade.value },
+                ) {
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                     pageOrder = true
+                }
+                leftDots?.takeIf { columns.pinned }?.let { left ->
+                    PageDotsRow(
+                        left,
+                        Modifier.align(Alignment.BottomCenter).padding(bottom = overBar - DOTS_TOUCH).offset {
+                            IntOffset(columns.modemPx(this) / 2 - columns.width / 2, -barRoom.value.roundToPx())
+                        }.graphicsLayer { alpha = columns.fade.value },
+                    ) {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        pageOrder = true
+                    }
                 }
                 NewestArrow(
                     listArrows, it.pager, Modifier.align(Alignment.BottomEnd).padding(end = ARROW_END, bottom = overBar + ARROW_RISE).offset { IntOffset(0, -barRoom.value.roundToPx()) },
