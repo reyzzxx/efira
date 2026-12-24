@@ -1117,6 +1117,8 @@ private fun ModemPage(
                                                                     signalled = state.source?.rooted == true,
                                                                     vendor = shown.primary?.cell?.let(com.efira.app.modem.VendorTracker::keyOf)?.let(enbVendors::get),
                                                                     frame = nrFrames[shown.sim.slot],
+                                                                    rules = shown.primary?.cell?.let(com.efira.app.modem.CellRulesTracker::keyOf)?.let { view?.rules?.get(it) },
+                                                                    terms = shown.primary?.cell?.rat?.let { view?.terms?.get(shown.sim.slot)?.get(it) },
                                                                 )
                                                             ModemPage.DATA -> when {
                                                                 // Shell telephony data, after the modem's own where it is read.

@@ -1507,6 +1507,7 @@ private fun ProxyFacts(addresses: List<String>) {
 internal fun ConfigPage(
     sim: ResolvedSim, sessions: SimSessions?, network: com.efira.app.modem.AndroidNetwork? = null,
     capability: CapabilityBands? = null, signalled: Boolean = false, vendor: EnbVendor? = null, frame: com.efira.app.modem.NrFrame? = null,
+    rules: com.efira.app.modem.CellRules? = null, terms: com.efira.app.modem.NetworkTerms? = null,
 ) {
     PageHeading("${prefix(sim)} Cell Configurations")
     val cell = sim.primary?.cell ?: return
@@ -1515,6 +1516,7 @@ internal fun ConfigPage(
     val lte = cell.rat == Rat.LTE
     if (cell.rat == Rat.NR) {
         NrConfigFacts(sim, cell, name, sessions, frame, vendor = madeBy(vendor), signalled = signalled) { BandLines(capability, nr = true, signalled) }
+        if (signalled) CellRulesCards(sim, cell, rules, terms)
         NetworkFacts(network, sim)
         return
     }
@@ -1530,6 +1532,8 @@ internal fun ConfigPage(
         NrConfigFacts(sim, leg, leg.bandName, sessions, frame?.secondary, anchor = cell, vendor = madeBy(vendor), signalled = signalled, upperLayer = upper) {
             BandLines(capability, nr = false, signalled)
         }
+        // The anchor's: the phone camps on it and is registered through it.
+        if (signalled) CellRulesCards(sim, cell, rules, terms)
         NetworkFacts(network, sim)
         return
     }
@@ -1560,6 +1564,7 @@ internal fun ConfigPage(
         BandLines(capability, nr = false, signalled)
         Spacer(Modifier.height(4.dp))
     }
+    if (lte && signalled) CellRulesCards(sim, cell, rules, terms)
     NetworkFacts(network, sim)
 }
 

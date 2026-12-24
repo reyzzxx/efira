@@ -45,6 +45,10 @@ class ModemProcessor(
         val frames: Map<Int, NrFrame>? = null,
         /** Each SIM's 3G RRC state, last connection request and cell uplink parameters. */
         val umts: Map<Int, UmtsCellInfo>? = null,
+        /** What each LTE and NR cell broadcasts about using it (by CellRulesTracker.keyOf). */
+        val rules: Map<String, CellRules>? = null,
+        /** Each SIM's registration and protection by technology. */
+        val terms: Map<Int, Map<Rat, NetworkTerms>>? = null,
     )
 
     /**
@@ -70,6 +74,8 @@ class ModemProcessor(
     private val frames = NrFrameTracker(::decodeOnce)
     private val gsm = GsmBroadcastTracker()
     private val umts = UmtsCellTracker(::decodeOnce)
+    private val cellRules = CellRulesTracker(::decodeOnce)
+    private val terms = NetworkTermsTracker(::decodeOnce)
     /**
      * Broadcast and site-carrier messages whose log doesn't name their cell (Shannon). They wait for the SIM's next reading and take
      * its serving LTE cell: the reading after them, not before, since a cell's broadcast is read right after the phone
@@ -123,6 +129,8 @@ class ModemProcessor(
         var asked = false
         var made = false
         var framed = false
+        var ruled = false
+        var termed = false
         turns.ahead(fresh)
         val marked = fresh.flatMap { log ->
             if (log is L3Message && broadcast.on(log)) told = true
@@ -150,6 +158,8 @@ class ModemProcessor(
             // A block that ends in this message says its facts here.
             val whole = if (joined.isEmpty()) message else message.with(null, null, emptyList(), joined)
             val found = runCatching { facts.of(whole, ::decodeOnce) }.getOrDefault(emptyList())
+            if (cellRules.on(message, found)) ruled = true
+            if (terms.on(message)) termed = true
             if (summary == null && found.isEmpty() && joined.isEmpty()) message else message.with(summary?.inside, summary?.detail, found, joined)
         }
         val linkStats = fresh.filterIsInstance<com.efira.app.modem.qc.ShellStatsLog>()
@@ -173,6 +183,7 @@ class ModemProcessor(
             if (configured) csi.snapshot() else null, if (heard) gsm.snapshot() else null, if (linkStats.isNotEmpty()) HashMap(shell) else null,
             if (fromAndroid) HashMap(androidSides) else null, if (asked) capabilities.snapshot() else null,
             if (made) vendors.snapshot() else null, if (framed) frames.snapshot() else null, if (umtsTold) umts.snapshot() else null,
+            if (ruled) cellRules.snapshot() else null, if (termed) terms.snapshot() else null,
         )
     }
 
@@ -188,6 +199,7 @@ class ModemProcessor(
             emptyList(), emptyList(), rach = null, sessions = null, prefixes = broadcast.uplinkPrefixes().told(), carriers = siteCarriers.carriers().told(),
             bands = capabilities.snapshot().told(), vendors = vendors.snapshot().told(),
             frames = frames.snapshot().mapValues { (_, frame) -> frame.withoutDedicated().copy(upperLayer = null) }.told(),
+            rules = cellRules.snapshot().told(),
         )
     }
 
