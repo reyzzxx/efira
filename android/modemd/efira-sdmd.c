@@ -12,7 +12,7 @@
  *
  * The helper decodes nothing. It starts a DM session, selects the items the app reads, and keeps what comes: the last
  * packet of every periodic item (by radio, group and command) and, in a ring, the signalling (LTE and NR RRC and NAS)
- * as it passes, with RRC fragments joined (NR, and LTE messages too long for one packet). The app asks over an
+ * as it passes, with RRC fragments joined (NR, NB-IoT, and LTE messages too long for one packet). The app asks over an
  * abstract socket, one JSON line each way, only from its own uid (SO_PEERCRED):
  *
  *   {"cmd":"version"}           → {"ok":true,"version":"1","fw":"<modem firmware>","icd":"9.0"}
@@ -62,7 +62,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define VERSION "60"
+#define VERSION "61"
 #define DMD_SERVICE "DM-daemon"
 #define IDLE_MS 20000
 #define RING 256
@@ -167,9 +167,10 @@ static void select_groups(void) {
      * RRC messages (0x54: those too long for one packet, in fragments), RACH messages, NAS EMM and ESM, and the VoLTE
      * RTP packets sent and received (without a SIM, summed below). From v24 also 0x15 L1 events (random access: trigger
      * and failure point; kept as messages, each counts) and 0x75, the modem's own RTP receive statistics in a call.
+     * From v61 also 0x81, NB-IoT RRC messages: a phone with satellite messaging is on such a cell while it uses it.
      * 0x58 (the SIM's IMSI) is not requested: the app reads the IMSI from the card. */
     static const uint8_t lte[] = {0x01, 0x02, 0x05, 0x06, 0x10, 0x11, 0x12, 0x13, 0x15, 0x17, 0x19, 0x1b, 0x35, 0x36, 0x37,
-                                  0x38, 0x4b, 0x4c, 0x50, 0x51, 0x52, 0x54, 0x55, 0x57, 0x5a, 0x5f, 0x70, 0x71, 0x75};
+                                  0x38, 0x4b, 0x4c, 0x50, 0x51, 0x52, 0x54, 0x55, 0x57, 0x5a, 0x5f, 0x70, 0x71, 0x75, 0x81};
     if (stream_level) send_control(0x20, &all, 1);
     else select_items(0x20, lte, sizeof lte);
     /* EDGE (2G): the serving cell, the 2G neighbours (those identified with their BSIC, then the list's levels) and
@@ -328,9 +329,10 @@ static void clock_seen(uint32_t tick) {
     clock_set = 1;
 }
 
-/* RRC fragments being joined, by radio and message id: NR's (common 0x08) and LTE's long messages (LTE 0x54). */
+/* RRC fragments being joined, by radio and message id: NR's (common 0x08), LTE's long messages (LTE 0x54) and
+ * NB-IoT's (LTE 0x81). */
 typedef struct { int radio, id, total, have; int len; uint8_t data[MAX_MSG]; } Frag;
-static Frag nr_frag = {.id = -1}, lte_frag = {.id = -1}, sip_frag = {.id = -1};
+static Frag nr_frag = {.id = -1}, lte_frag = {.id = -1}, nb_frag = {.id = -1}, sip_frag = {.id = -1};
 
 static void keep_item(int key, const uint8_t *p, int n) {
     while (n > 1 && p[n - 1] == 0) n--;      /* the modem's padding */
@@ -368,7 +370,7 @@ static void keep_msg(int key, const uint8_t *p, int n) {
  * An RRC message in fragments: total fragments, this one's number (from 1), message id, channel, direction, length
  * (u16), bytes. NR RRC (common 0x08) and likewise an LTE RRC message too long for one LTE 0x52 packet (LTE 0x54: the
  * phone's UE Capability Information; older modems send their RRC ASN.1 version under 0x54, a packet under 7 bytes).
- * Kept joined, as one fragment of one.
+ * NB-IoT RRC (LTE 0x81) comes the same way. Kept joined, as one fragment of one.
  */
 static void rrc_fragment(Frag *frag, int key, int radio, const uint8_t *p, int n) {
     if (n < 7) return;
@@ -1465,6 +1467,7 @@ static void packet(const uint8_t *p, int n) {
     int key = (radio << 16) | (group << 8) | command;
     if (group == 0x01 && command == 0x08) { rrc_fragment(&nr_frag, key, radio, body, len); return; }
     if (group == 0x02 && command == 0x54) { rrc_fragment(&lte_frag, key, radio, body, len); return; }
+    if (group == 0x02 && command == 0x81) { rrc_fragment(&nb_frag, key, radio, body, len); return; }   /* v61 */
     if (group == 0x01 && command == 0x06) { common_parts(&sip_frag, radio, body, len); return; }
     if (group == 0x02 && command == 0x12) lte_dl_record(radio, body, len);
     if (group == 0x02 && command == 0x13) lte_ul_record(radio, body, len);

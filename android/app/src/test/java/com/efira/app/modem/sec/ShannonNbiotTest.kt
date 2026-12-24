@@ -1,0 +1,109 @@
+package com.efira.app.modem.sec
+
+import com.efira.app.modem.asn1.AsnNode
+import com.efira.app.modem.asn1.MessageDecoder
+import com.efira.app.modem.log.IdMask
+import com.efira.app.modem.log.KnownIds
+import com.efira.app.modem.log.SignalMask
+import com.efira.app.modem.qc.L3Layer
+import com.efira.app.modem.qc.L3Message
+import com.efira.app.modem.qc.QcLogRaw
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Test
+import java.io.File
+import kotlin.random.Random
+
+/**
+ * NB-IoT RRC of a Shannon modem (LTE 0x81), as a Pixel 9 (Exynos 5400, interface 9.00) heard it during the Satellite
+ * SOS demo: the broadcast of a geostationary NTN cell, PLMN 901-98 on band 256.
+ */
+class ShannonNbiotTest {
+    /** What the Shannon decoder keeps between packets: each test its own. */
+    private val sdm = SdmState()
+
+    private val decoder = MessageDecoder { File("src/main/assets", it).inputStream() }
+
+    private fun hex(text: String) = ByteArray(text.length / 2) { text.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+
+    private fun raw(payload: ByteArray) = QcLogRaw(5, 1_000, 2, SdmRaw.signalCode(0x02, 0x81), payload)
+
+    private fun message(payload: String) = SdmDecode.log(raw(hex(payload)), sdm) as L3Message
+
+    /** The first field named [name], in depth. */
+    private fun AsnNode.field(name: String): AsnNode? = if (this.name == name) this else children.firstNotNullOfOrNull { it.field(name) }
+
+    private fun L3Message.value(name: String) = decoder.decode(this)?.field(name)?.value
+
+    @Test
+    fun masterInformationBlock() {
+        // Fragment 1 of 1, message id 1, BCCH-BCH (2), downlink (0), 5 bytes.
+        val mib = message("01010102000500e000c0001a")
+        assertEquals(L3Layer.LTE_RRC, mib.layer)
+        assertEquals("BCCH-BCH-NB", mib.channel)
+        assertEquals("Master Information Block-NB", mib.name)
+        assertEquals(false, mib.uplink)
+        assertNotNull(decoder.decode(mib)?.field("standalone-r13"))
+    }
+
+    @Test
+    fun systemInformationOfASatelliteCell() {
+        val sib1 = message("01010203001a00405550c80a621f460094706000ff2e02701b02aca13200000000")
+        assertEquals("BCCH-DL-SCH-NB", sib1.channel)
+        assertEquals("System Information Block Type 1-NB", sib1.name)
+        assertEquals("256", sib1.value("freqBandIndicator-r13"))
+        // Barred to phones on the ground, open to those that know NTN.
+        assertEquals("barred", sib1.value("cellBarred-r13"))
+        assertEquals("notBarred", sib1.value("cellBarred-NTN-r17"))
+
+        val sib2 = message("01010303001a000002403e7fca6950f10cbb82005d8850406196eec01c1a00e000")
+        assertEquals("System Information-NB", sib2.name)
+        assertEquals("ms8000", sib2.value("t318-r17"))
+
+        // SIB31-NB: the serving satellite's position (1.3 m) and the scheduling offset (ms).
+        val sib31 = message("01010403002000002146c0f9b369657c2577d28829ffd88004dfb77fe1316600238000e8980000")
+        assertEquals("System Information-NB", sib31.name)
+        assertEquals("31903141", sib31.value("positionX-r17"))
+        assertEquals("5751383", sib31.value("positionY-r17"))
+        assertEquals("-744950", sib31.value("positionZ-r17"))
+        assertEquals("550", sib31.value("k-Offset-r17"))
+    }
+
+    @Test
+    fun theItemsHeadIsKeptForItsHeaderAndTheLog() {
+        val mib = message("01010102000500e000c0001a")
+        val header = SdmDecode.header(mib, mib.head!!)!!
+        assertEquals("Shannon NB-IoT RRC OTA Packet", header.name)
+        assertEquals("2 (BCCH-BCH-NB)", header.field("Channel")?.value)
+        // The message id is not kept.
+        assertArrayEquals(hex("01010002000500e000c0001a"), SdmDecode.rawOf(mib)!!.payload)
+    }
+
+    @Test
+    fun anAnonymousCopyNamesNeitherTheCellNorTheSatellitesPlace() {
+        val known = KnownIds()
+        val mask = SignalMask(decoder, known)
+        val ids = IdMask(Random(1), known)
+        fun masked(payload: String) = SdmDecode.log(mask.masked(SignalMask.Hearing(sdm).of(raw(hex(payload)))!!, ids)!!, sdm) as L3Message
+
+        val sib1 = masked("01010203001a00405550c80a621f460094706000ff2e02701b02aca13200000000")
+        assertEquals("System Information Block Type 1-NB", sib1.name)
+        assertEquals("256", sib1.value("freqBandIndicator-r13"))
+        assertNotEquals("'0000000001001010001110000011'B", sib1.value("cellIdentity-r13"))
+        assertNotEquals("'0000111110100011'B", sib1.value("trackingAreaCode-r13"))
+
+        val sib31 = masked("01010403002000002146c0f9b369657c2577d28829ffd88004dfb77fe1316600238000e8980000")
+        assertEquals("550", sib31.value("k-Offset-r17"))
+        for ((axis, place) in listOf("X" to "31903141", "Y" to "5751383", "Z" to "-744950")) assertNotEquals(place, sib31.value("position$axis-r17"))
+    }
+
+    @Test
+    fun aShortOrPartialItemIsNoMessage() {
+        assertNull(SdmDecode.log(raw(byteArrayOf(1)), sdm))
+        assertNull(SdmDecode.log(raw(hex("01010102000900e000c0001a")), sdm))
+        assertNull(SdmDecode.log(raw(hex("02010102000500e000c0001a")), sdm))
+    }
+}
