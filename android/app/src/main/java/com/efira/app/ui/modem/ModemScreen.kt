@@ -903,6 +903,8 @@ private fun ModemPage(
                                     val siteCarriers = view?.carriers.orEmpty()
                                     val gsmCells = view?.gsm.orEmpty()
                                     val umtsCells = view?.umts.orEmpty()
+                                    val nbiotCells = view?.nbiot.orEmpty()
+                                    val phonePlace = view?.place
                                     val shellStats = view?.shell.orEmpty()
                                     val androidSides = view?.android.orEmpty()
                                     val capabilityBands = view?.bands.orEmpty()
@@ -1149,7 +1151,7 @@ private fun ModemPage(
                                                                 else -> {
                                                                     val serving = shown.primary?.cell
                                                                     val known = if (serving?.arfcn != null && serving.pci != null) uplinkPrefixes[BroadcastTracker.key(shown.sim.slot, serving.arfcn, serving.pci)] else null
-                                                                    DedicatedPage(shown, past, problem, known, next)
+                                                                    DedicatedPage(shown, past, problem, known, next, nbiotCells[shown.sim.slot], phonePlace)
                                                                 }
                                                             }
                                                             // Without a serving cell: the reason, and the cells heard while searching.

@@ -1,5 +1,6 @@
 package com.efira.app.modem.sec
 
+import com.efira.app.modem.Reading
 import com.efira.app.modem.asn1.AsnNode
 import com.efira.app.modem.asn1.MessageDecoder
 import com.efira.app.modem.log.IdMask
@@ -98,6 +99,46 @@ class ShannonNbiotTest {
         val sib31 = masked("01010403002000002146c0f9b369657c2577d28829ffd88004dfb77fe1316600238000e8980000")
         assertEquals("550", sib31.value("k-Offset-r17"))
         for ((axis, place) in listOf("X" to "31903141", "Y" to "5751383", "Z" to "-744950")) assertNotEquals(place, sib31.value("position$axis-r17"))
+    }
+
+    @Test
+    fun aSib1CutShortIsAMessageWithoutACell() {
+        assertEquals("BCCH-DL-SCH-NB", message("01010203000c00405550c80a621f4600947060").channel)
+        assertNull(reading(round(2_000))!!.primary)
+    }
+
+    /** SIM 2 in a round: Android lists it, the modem names no cell in any item. */
+    private fun round(at: Long, known: Boolean = true) =
+        SdmRaw(at, 900, listOf(SdmSimRaw(1, 7, "Skylo", known, mapOf(SdmRaw.key(1, 0) to SdmItem(100, byteArrayOf(0x17))))))
+
+    private fun reading(raw: SdmRaw, state: SdmState = sdm) = (SdmDecode.reading(raw, state) as? Reading.Cells)?.snapshot?.sims?.single()
+
+    @Test
+    fun theReadingTakesTheCellFromItsBroadcast() {
+        val sib1 = "01010203001a00405550c80a621f460094706000ff2e02701b02aca13200000000"
+        // Nothing heard yet: no cell.
+        assertNull(reading(round(900))!!.primary)
+        message("01010102000500e000c0001a")
+        message(sib1)
+        val sim = reading(round(2_000))!!
+        val cell = sim.primary!!
+        assertEquals("901", cell.mcc)
+        assertEquals("98", cell.mnc)
+        assertEquals(4003, cell.tac)
+        assertEquals(304003L, cell.cellId)
+        assertEquals("B256", cell.bandName)
+        assertNull(cell.arfcn)
+        assertNull(cell.rsrp)
+        assertEquals("Standalone", sim.diag!!.nbiot!!.operationMode)
+        // Off again: the SIM goes, and a later round without a cell doesn't bring the old one back.
+        assertNull(reading(round(3_000, known = false)))
+        assertNull(reading(round(4_000))!!.primary)
+        // Nor does its message, decoded again.
+        message(sib1)
+        assertNull(reading(round(5_000))!!.primary)
+        // The moment before, read again from the log, still has it.
+        assertEquals(304003L, reading(round(2_500), sdm.copy())!!.primary!!.cellId)
+        assertNull(reading(round(900), sdm.copy())!!.primary)
     }
 
     @Test

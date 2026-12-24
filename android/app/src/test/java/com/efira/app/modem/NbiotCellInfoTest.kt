@@ -1,0 +1,83 @@
+package com.efira.app.modem
+
+import com.efira.app.modem.asn1.MessageDecoder
+import com.efira.app.modem.qc.L3
+import com.efira.app.modem.qc.L3Message
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+/** The broadcast of the geostationary NB-IoT cell a Pixel 9 was on during the Satellite SOS demo (901-98, band 256). */
+class NbiotCellInfoTest {
+    private val decoder = MessageDecoder { File("src/main/assets", it).inputStream() }
+
+    private fun hex(text: String) = ByteArray(text.length / 2) { text.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+
+    private fun broadcast(pdu: String): L3Message = L3.lteRrcMessage(1, 0, 2, "BCCH-DL-SCH-NB", hex(pdu), null, null)
+
+    private val sib1 = "405550c80a621f460094706000ff2e02701b02aca13200000000"
+    private val sib2 = "0002403e7fca6950f10cbb82005d8850406196eec01c1a00e000"
+    private val sib31 = "002146c0f9b369657c2577d28829ffd88004dfb77fe1316600238000e8980000"
+
+    @Test
+    fun theBlocksFillTheCell() {
+        val tracker = NbiotCellTracker(decoder::decode)
+        assertTrue(tracker.on(broadcast(sib1)))
+        // Read again, a block changes nothing.
+        assertFalse(tracker.on(broadcast(sib1)))
+        assertTrue(tracker.on(broadcast(sib2)))
+        assertTrue(tracker.on(broadcast(sib31)))
+        val cell = tracker.snapshot().getValue(1)
+        assertEquals(304003L, cell.cellId)
+        assertEquals(-140, cell.leastRsrp)
+        assertEquals(true, cell.barred)
+        assertEquals(false, cell.barredNtn)
+        assertEquals(50, cell.nrsPower)
+        assertEquals(48, cell.nprachSubcarriers)
+        assertEquals(16, cell.nprachRepetitions)
+        val satellite = cell.satellite!!
+        assertEquals(550, satellite.offsetMs)
+        assertEquals(240, satellite.validS)
+        assertEquals(256.6, satellite.feederMs!!, 0.1)
+    }
+
+    @Test
+    fun anotherCellsSib1DropsTheSatellite() {
+        val tracker = NbiotCellTracker(decoder::decode)
+        tracker.on(broadcast(sib1))
+        tracker.on(broadcast(sib31))
+        // The same block with the cell identity's last bit turned.
+        val other = hex(sib1).also { it[11] = (it[11].toInt() xor 0x20).toByte() }
+        val changed = L3.lteRrcMessage(1, 0, 2, "BCCH-DL-SCH-NB", other, null, null)
+        assertTrue(L3.nbiotSib1(other)!!.cellId != 304003L)
+        assertTrue(tracker.on(changed))
+        assertNull(tracker.snapshot().getValue(1).satellite)
+    }
+
+    @Test
+    fun theSatelliteStandsOverTheEquator() {
+        val orbit = SatelliteOrbit.ofStateVectors(listOf(31903141, 5751383, -744950), listOf(-40, 19, -1161))!!
+        assertEquals(10.22, orbit.longitude, 0.01)
+        assertEquals(-1.32, orbit.latitude, 0.01)
+        assertEquals(35_776_000.0, orbit.altitude, 1_000.0)
+        assertEquals("GEO", orbit.kind)
+        assertEquals("EchoStar XXI", Satellite.geostationary(256, orbit))
+        assertNull(Satellite.geostationary(255, orbit))
+        // From below it straight up; from Berlin a little west of south, 30° up at most.
+        assertEquals(90.0, orbit.from(LatLon(orbit.latitude, orbit.longitude)).elevation, 0.1)
+        val berlin = orbit.from(LatLon(52.52, 13.405))
+        assertEquals(184.0, berlin.azimuth, 1.0)
+        assertEquals(28.7, berlin.elevation, 0.5)
+        assertEquals(38_700_000.0, berlin.distance, 100_000.0)
+    }
+
+    @Test
+    fun aClearedPlaceIsNoOrbit() {
+        assertNull(SatelliteOrbit.ofStateVectors(List(3) { -33_554_432L }, List(3) { -131_072L }))
+        assertNull(SatelliteOrbit.ofStateVectors(listOf(0, 0, 0), listOf(0, 0, 0)))
+        assertNull(SatelliteOrbit.ofStateVectors(listOf(31903141, 5751383), listOf(-40, 19, -1161)))
+    }
+}

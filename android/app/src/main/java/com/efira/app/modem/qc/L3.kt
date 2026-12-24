@@ -942,6 +942,47 @@ object L3 {
         return L3Message(number, at, sim, L3Layer.LTE_RRC, uplink, channel, name, detail, pci, earfcn, pdu, channel?.let(::lteAsnType))
     }
 
+    /** What an NB-IoT cell says of itself in SIB1-NB ([nbiotSib1]). */
+    class NbiotSib1(val mcc: String, val mnc: String, val tac: Int, val cellId: Long, val band: Int)
+
+    /**
+     * The cell a SIB1-NB (a BCCH-DL-SCH-Message-NB) names, by its first network; null for another message, one cut
+     * short, or a network without an MCC of its own. Read up to the band, which every release sends at the same place.
+     */
+    fun nbiotSib1(pdu: ByteArray): NbiotSib1? {
+        val bits = Bits(pdu)
+        if (bits.flag() || !bits.flag()) return null
+        // Ten optional fields, p-Max the first; the hyperframe number's upper bits.
+        val maxPower = bits.flag()
+        bits.take(9)
+        bits.take(8)
+        val networks = bits.take(3) + 1
+        var network: Pair<String, String>? = null
+        repeat(networks) { index ->
+            bits.flag()
+            val mcc = if (bits.flag()) List(3) { bits.take(4) }.joinToString("") else null
+            val mnc = List(if (bits.flag()) 3 else 2) { bits.take(4) }.joinToString("")
+            bits.flag()
+            if (index == 0) network = mcc?.let { it to mnc }
+        }
+        val tac = bits.take(16)
+        val cellId = bits.take(28).toLong()
+        // Barred, reselection within the frequency, the least RSRP and RSRQ, the greatest power.
+        bits.take(1 + 1 + 6 + 5 + if (maxPower) 6 else 0)
+        val band = bits.take(8) + 1
+        if (bits.short) return null
+        return network?.let { (mcc, mnc) -> NbiotSib1(mcc, mnc, tac, cellId, band) }
+    }
+
+    /** The operation mode a MIB-NB (a BCCH-BCH-Message-NB) gives, named as in a Qualcomm log. */
+    fun nbiotOperationMode(pdu: ByteArray): String? {
+        val bits = Bits(pdu)
+        // Frame numbers, SIB1's schedule, the value tag, access barring.
+        bits.take(4 + 2 + 4 + 5 + 1)
+        val mode = bits.take(2)
+        return if (bits.short) null else NBIOT_OP_MODE_NAMES.getOrNull(mode)
+    }
+
     /**
      * The ASN.1 type of a channel's messages: "DL-DCCH-Message", "BCCH-DL-SCH-Message-BR", "PCCH-Message-NB". Interned:
      * an opened log keeps every message, and a string each took 5 MB of an 8-hour log's heap.
@@ -1387,6 +1428,9 @@ object L3 {
     /** The message's bits from the start, as unaligned PER packs them. Reads past the end return zeros. */
     private class Bits(private val bytes: ByteArray) {
         private var at = 0
+
+        /** More was taken than there is: the rest read as zeros. */
+        val short: Boolean get() = at > bytes.size * 8
         fun flag(): Boolean = take(1) == 1
         fun take(count: Int): Int {
             var value = 0

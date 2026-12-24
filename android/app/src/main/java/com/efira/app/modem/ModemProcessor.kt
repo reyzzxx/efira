@@ -45,6 +45,8 @@ class ModemProcessor(
         val frames: Map<Int, NrFrame>? = null,
         /** Each SIM's 3G RRC state, last connection request and cell uplink parameters. */
         val umts: Map<Int, UmtsCellInfo>? = null,
+        /** What each SIM's NB-IoT cell broadcasts, its satellite included. */
+        val nbiot: Map<Int, NbiotCellInfo>? = null,
     )
 
     /**
@@ -70,6 +72,7 @@ class ModemProcessor(
     private val frames = NrFrameTracker(::decodeOnce)
     private val gsm = GsmBroadcastTracker()
     private val umts = UmtsCellTracker(::decodeOnce)
+    private val nbiot = NbiotCellTracker(::decodeOnce)
     /**
      * Broadcast and site-carrier messages whose log doesn't name their cell (Shannon). They wait for the SIM's next reading and take
      * its serving LTE cell: the reading after them, not before, since a cell's broadcast is read right after the phone
@@ -120,6 +123,7 @@ class ModemProcessor(
         var configured = portsMoved.also { portsMoved = false }
         var heard = false
         var umtsTold = false
+        var nbiotTold = false
         var asked = false
         var made = false
         var framed = false
@@ -128,6 +132,7 @@ class ModemProcessor(
             if (log is L3Message && broadcast.on(log)) told = true
             if (log is L3Message && gsm.on(log)) heard = true
             if (log is L3Message && umts.on(log)) umtsTold = true
+            if (log is L3Message && nbiot.on(log)) nbiotTold = true
             if (log is L3Message && csi.on(log)) configured = true
             if (log is L3Message && capabilities.on(log)) asked = true
             if (log is L3Message && vendors.on(log)) made = true
@@ -173,6 +178,7 @@ class ModemProcessor(
             if (configured) csi.snapshot() else null, if (heard) gsm.snapshot() else null, if (linkStats.isNotEmpty()) HashMap(shell) else null,
             if (fromAndroid) HashMap(androidSides) else null, if (asked) capabilities.snapshot() else null,
             if (made) vendors.snapshot() else null, if (framed) frames.snapshot() else null, if (umtsTold) umts.snapshot() else null,
+            if (nbiotTold) nbiot.snapshot() else null,
         )
     }
 

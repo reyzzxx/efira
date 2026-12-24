@@ -291,9 +291,56 @@ object SdmDecode {
         val sims = raw.sims.mapNotNull {
             sim(it, raw.icd, raw.at, state, peerScells[it.slot].orEmpty(), hsdpa, onlyUmtsConnection = umtsConnected == listOf(it.slot))
         }
+        leaveNbiotCells(raw.at, sims, state)
         if (sims.isEmpty()) return Reading.Stopped(Blocked.NO_SIM)
         return Reading.Cells(RadioSnapshot(SourceKind.SHANNON, raw.at, sims), sdm = raw)
     }
+
+    // ── NB-IoT ──────────────────────────────────────────────────────────────────────────────────────
+
+    /** Notes what an NB-IoT cell's broadcast says of it: the operation mode, then the cell. */
+    private fun heardNbiot(raw: QcLogRaw, channel: String?, pdu: ByteArray, state: SdmState) = synchronized(state) {
+        when (channel) {
+            "BCCH-BCH" -> L3.nbiotOperationMode(pdu)?.let { state.nbiotModes[raw.sim] = it }
+            "BCCH-DL-SCH" -> L3.nbiotSib1(pdu)?.let { sib ->
+                val cells = state.nbiotCells.getOrPut(raw.sim) { ArrayDeque() }
+                // A message read again is no new stay.
+                if ((cells.lastOrNull()?.at ?: Long.MIN_VALUE) >= raw.at) return@let
+                val last = cells.lastOrNull()?.takeIf { it.until == null }
+                if (last != null && last.sib.cellId == sib.cellId && last.sib.mcc == sib.mcc && last.sib.mnc == sib.mnc) return@let
+                last?.until = raw.at
+                cells += SdmState.NbiotCell(raw.at, sib, state.nbiotModes[raw.sim])
+                if (cells.size > MOST_NBIOT_CELLS) cells.removeFirst()
+            }
+            else -> Unit
+        }
+    }
+
+    /**
+     * The NB-IoT cell SIM [slot] was on at [at], as its RRC named it. The readings know nothing of it: an Exynos 5400 on a
+     * satellite cell gives no network, channel or level in any item, so the cell has none either.
+     */
+    private fun nbiotCell(raw: SdmSimRaw, at: Long, state: SdmState): SimRadio? {
+        val heard = synchronized(state) { state.nbiotCells[raw.slot + 1]?.lastOrNull { it.at <= at && (it.until ?: Long.MAX_VALUE) > at } } ?: return null
+        val cell = RadioCell(
+            rat = Rat.LTE, role = CellRole.PRIMARY, mcc = heard.sib.mcc, mnc = heard.sib.mnc, tac = heard.sib.tac,
+            cellId = heard.sib.cellId, band = heard.sib.band, bandwidthKhz = 200,
+        )
+        return SimRadio(
+            raw.subscriptionId, raw.slot, raw.carrier, NetworkMode.LTE, listOf(cell),
+            DiagStats(1_000, emptyList(), nbiot = com.efira.app.modem.qc.DiagNbiot(operationMode = heard.operationMode)),
+        )
+    }
+
+    /** Ends the NB-IoT cells of SIMs that a reading at [at] has elsewhere, or no longer. */
+    private fun leaveNbiotCells(at: Long, sims: List<SimRadio>, state: SdmState) = synchronized(state) {
+        for ((sim, cells) in state.nbiotCells) {
+            val last = cells.lastOrNull()?.takeIf { it.until == null && it.at <= at } ?: continue
+            if (sims.none { it.slot == sim - 1 && it.diag?.nbiot != null }) last.until = at
+        }
+    }
+
+    private const val MOST_NBIOT_CELLS = 64
 
     /**
      * For each SIM slot in a multi-SIM reading, the (EARFCN, PCI) pairs of LTE SCells that another SIM actively uses
@@ -444,7 +491,9 @@ object SdmDecode {
                 val length = p.u16(5)
                 if (length == 0 || 7 + length > raw.payload.size) return null
                 val channel = if (p.u8(4) == 0) LTE_DOWN[p.u8(3)] else LTE_UP[p.u8(3)]
-                L3.lteRrcMessage(raw.number, raw.at, raw.sim, channel?.let { "$it-NB" }, raw.payload.copyOfRange(7, 7 + length), null, null)
+                val pdu = raw.payload.copyOfRange(7, 7 + length)
+                heardNbiot(raw, channel, pdu, state)
+                L3.lteRrcMessage(raw.number, raw.at, raw.sim, channel?.let { "$it-NB" }, pdu, null, null)
             }
             group == LTE && (command == NAS_EMM || command == NAS_ESM) -> {
                 // Direction (1 up, 2 down), length, a byte, the NAS message as sent over the air.
@@ -1411,6 +1460,7 @@ object SdmDecode {
             nrLegs = scg?.let { counts.legs(it.primary, it.scells, nsa = true) }.orEmpty()
         }
         if (!raw.known && cells.isEmpty()) return null
+        if (raw.known && cells.none { it.role == CellRole.PRIMARY }) nbiotCell(raw, at, state)?.let { return it }
         val mode = when {
             cells.none { it.role == CellRole.PRIMARY } -> NetworkMode.NONE
             nrLegs.isNotEmpty() -> NetworkMode.NR_NSA

@@ -1,0 +1,76 @@
+package com.efira.app.modem
+
+import kotlin.math.abs
+import kotlin.math.asin
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/**
+ * Where a satellite is and how it moves, as its cell broadcasts it: Earth-fixed coordinates (WGS 84; X through the
+ * Greenwich meridian, Z through the north pole) in metres and metres a second.
+ */
+data class SatelliteOrbit(val x: Double, val y: Double, val z: Double, val vx: Double, val vy: Double, val vz: Double) {
+    private val radius: Double get() = sqrt(x * x + y * y + z * z)
+
+    /** The point below it, degrees, seen from the Earth's centre. */
+    val latitude: Double get() = Math.toDegrees(asin(z / radius))
+    val longitude: Double get() = Math.toDegrees(atan2(y, x))
+
+    /** Metres above the equator's radius. */
+    val altitude: Double get() = radius - EQUATOR_M
+
+    /**
+     * "GEO" for one that turns with the Earth (at its height and all but still over the ground; an inclined one sways a
+     * few degrees a day), else by height "LEO" or "MEO"; null above that.
+     */
+    val kind: String?
+        get() = when {
+            abs(radius - GEOSTATIONARY_M) < GEOSTATIONARY_SPREAD_M && sqrt(vx * vx + vy * vy + vz * vz) < STILL_M_S -> "GEO"
+            altitude < LEO_MOST_M -> "LEO"
+            radius < GEOSTATIONARY_M -> "MEO"
+            else -> null
+        }
+
+    /** How the satellite stands in the sky of a place: the way there in metres, height above the horizon and compass bearing in degrees. */
+    data class Look(val distance: Double, val elevation: Double, val azimuth: Double)
+
+    /** From [place], on the ellipsoid: a phone's own height changes nothing here. */
+    fun from(place: LatLon): Look {
+        val lat = Math.toRadians(place.lat)
+        val lon = Math.toRadians(place.lon)
+        val normal = EQUATOR_M / sqrt(1 - ECCENTRICITY_2 * sin(lat) * sin(lat))
+        val dx = x - normal * cos(lat) * cos(lon)
+        val dy = y - normal * cos(lat) * sin(lon)
+        val dz = z - normal * (1 - ECCENTRICITY_2) * sin(lat)
+        val east = -sin(lon) * dx + cos(lon) * dy
+        val north = -sin(lat) * cos(lon) * dx - sin(lat) * sin(lon) * dy + cos(lat) * dz
+        val up = cos(lat) * cos(lon) * dx + cos(lat) * sin(lon) * dy + sin(lat) * dz
+        val distance = sqrt(dx * dx + dy * dy + dz * dz)
+        return Look(distance, Math.toDegrees(asin(up / distance)), (Math.toDegrees(atan2(east, north)) + 360) % 360)
+    }
+
+    companion object {
+        private const val EQUATOR_M = 6_378_137.0
+        private const val ECCENTRICITY_2 = 0.00669437999014
+        private const val GEOSTATIONARY_M = 42_164_000.0
+        private const val GEOSTATIONARY_SPREAD_M = 200_000.0
+        private const val STILL_M_S = 1_000.0
+        private const val LEO_MOST_M = 2_000_000.0
+
+        /** Above the highest elliptical orbits in use. */
+        private const val HIGHEST_M = 50_000_000.0
+
+        /**
+         * From PositionStateVector and VelocityStateVector (TS 36.331): steps of 1.3 m and 0.06 m/s. Null for a place no
+         * satellite with cells has: an anonymous copy of a log clears the fields' bits, which puts each at its least.
+         */
+        fun ofStateVectors(position: List<Long>, velocity: List<Long>): SatelliteOrbit? {
+            if (position.size != 3 || velocity.size != 3) return null
+            val (x, y, z) = position.map { it * 1.3 }
+            val (vx, vy, vz) = velocity.map { it * 0.06 }
+            return SatelliteOrbit(x, y, z, vx, vy, vz).takeIf { it.altitude in 100_000.0..HIGHEST_M }
+        }
+    }
+}

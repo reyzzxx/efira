@@ -441,7 +441,11 @@ private fun wayBand(band: String?, mhz: Double?): String? = bandWidth(band, mhz?
 
 /** With NR, the NR carrier is shown: it carries most of the traffic then. */
 @Composable
-internal fun DedicatedPage(sim: ResolvedSim, history: List<Sample>, problem: String?, uplinkExtended: Boolean?, ahead: List<Sample> = emptyList()) {
+internal fun DedicatedPage(
+    sim: ResolvedSim, history: List<Sample>, problem: String?, uplinkExtended: Boolean?, ahead: List<Sample> = emptyList(),
+    /** What an NB-IoT cell broadcasts, and the phone's place, for the way to its satellite. */
+    nbiotCell: com.efira.app.modem.NbiotCellInfo? = null, place: com.efira.app.modem.LatLon? = null,
+) {
     val nr = sim.sim.diag?.nr?.let { legs -> legs.firstOrNull { it.pcell != false } ?: legs.firstOrNull() }
     val isNbiot = nbiotActive(sim)
     PageHeading(when {
@@ -454,7 +458,7 @@ internal fun DedicatedPage(sim: ResolvedSim, history: List<Sample>, problem: Str
         return
     }
     if (isNbiot) {
-        NbiotDedicatedPage(sim, sim.sim.diag.nbiot!!, history, ahead)
+        NbiotDedicatedPage(sim, sim.sim.diag.nbiot!!, history, ahead, nbiotCell, place)
         return
     }
     val first = carriers(sim).firstOrNull()

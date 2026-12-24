@@ -67,6 +67,18 @@ object Satellite {
         return StarlinkBeam((eci shr 8).toInt(), (eci and 0xFF).toInt())
     }
 
+    /**
+     * Geostationary satellites with NTN cells, by LTE band and place in degrees east: their cells broadcast where they
+     * are, not what they are called.
+     */
+    private val GEOSTATIONARY = listOf(
+        Triple(256, 10.25, "EchoStar XXI"), // Europe, S band; heard under Skylo's 901-98
+    )
+
+    /** The name of the geostationary satellite at [orbit] with cells on [band]; null for one not listed. */
+    fun geostationary(band: Int?, orbit: SatelliteOrbit): String? =
+        if (orbit.kind != "GEO") null else GEOSTATIONARY.firstOrNull { (on, east) -> on == band && Math.abs(orbit.longitude - east) < 0.5 }?.third
+
     /** NTN bands: NR n254-n256 (TS 38.101-5), LTE 255 and 256 for IoT over satellite (TS 36.102). */
     private val NTN_BANDS = 254..256
 
