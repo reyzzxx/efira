@@ -132,6 +132,8 @@ object SdmDecode {
     private const val RRC_OTA = 0x52
     /** An LTE RRC message too long for one 0x52 packet (the UE Capability Information), joined by the helper. */
     private const val RRC_OTA_LONG = 0x54
+    /** An NB-IoT RRC message, laid out like [RRC_OTA_LONG]; seen on a Pixel 9 (Exynos 5400) on a satellite (NTN) cell. */
+    private const val RRC_OTA_NB = 0x81
     /** RRC random access messages: preamble sent (0) and response (1). */
     private const val RACH_MSG = 0x55
     private const val NAS_EMM = 0x5A
@@ -348,7 +350,7 @@ object SdmDecode {
         val high = (length shr 8).toByte()
         return when (raw.code) {
             SdmRaw.signalCode(LTE, RRC_OTA) -> byteArrayOf(p[0], p[1], low, high)
-            SdmRaw.signalCode(LTE, RRC_OTA_LONG), SdmRaw.signalCode(COMMON, NR_RRC) -> byteArrayOf(p[0], p[1], 0, p[3], p[4], low, high)
+            SdmRaw.signalCode(LTE, RRC_OTA_LONG), SdmRaw.signalCode(LTE, RRC_OTA_NB), SdmRaw.signalCode(COMMON, NR_RRC) -> byteArrayOf(p[0], p[1], 0, p[3], p[4], low, high)
             SdmRaw.signalCode(LTE, NAS_EMM), SdmRaw.signalCode(LTE, NAS_ESM) -> byteArrayOf(p[0], low, high, 0)
             SdmRaw.signalCode(COMMON, NR_NAS) -> byteArrayOf(p[0], low, high, 0, 0)
             SdmRaw.signalCode(SdmCdma.GROUP, SdmCdma.ONE_X_L3) -> if (p.size < SdmCdma.ONE_X_HEAD) null else byteArrayOf(p[0], p[1], p[2], 0, 0, 0, 0, p[7], p[8], low, high)
@@ -389,6 +391,8 @@ object SdmDecode {
             group == LTE && command == RRC_OTA && head.size >= 4 -> "Shannon LTE RRC OTA Packet" to listOfNotNull(way, channel(p.u8(0)), field("Length", p.u16(2)))
             group == LTE && command == RRC_OTA_LONG && head.size >= 7 ->
                 "Shannon LTE RRC OTA Packet" to listOfNotNull(way, channel(p.u8(3)), field("Message ID", p.u8(2)), field("Length", p.u16(5)))
+            group == LTE && command == RRC_OTA_NB && head.size >= 7 ->
+                "Shannon NB-IoT RRC OTA Packet" to listOfNotNull(way, channel(p.u8(3)), field("Message ID", p.u8(2)), field("Length", p.u16(5)))
             group == LTE && command == NAS_EMM && head.size >= 3 -> "Shannon LTE NAS EMM Message" to listOfNotNull(way, field("Length", p.u16(1)))
             group == LTE && command == NAS_ESM && head.size >= 3 -> "Shannon LTE NAS ESM Message" to listOfNotNull(way, field("Length", p.u16(1)))
             group == COMMON && command == NR_RRC && head.size >= 7 ->
@@ -433,6 +437,14 @@ object SdmDecode {
                 if (length == 0 || 7 + length > raw.payload.size) return null
                 val channel = if (p.u8(4) == 0) LTE_DOWN[p.u8(3)] else LTE_UP[p.u8(3)]
                 L3.lteRrcMessage(raw.number, raw.at, raw.sim, channel, raw.payload.copyOfRange(7, 7 + length), null, null)
+            }
+            group == LTE && command == RRC_OTA_NB -> {
+                // As above, on NB-IoT's channels (TS 36.331 §6.7.2), numbered like LTE's.
+                if (raw.payload.size < 7 || p.u8(0) != 1) return null
+                val length = p.u16(5)
+                if (length == 0 || 7 + length > raw.payload.size) return null
+                val channel = if (p.u8(4) == 0) LTE_DOWN[p.u8(3)] else LTE_UP[p.u8(3)]
+                L3.lteRrcMessage(raw.number, raw.at, raw.sim, channel?.let { "$it-NB" }, raw.payload.copyOfRange(7, 7 + length), null, null)
             }
             group == LTE && (command == NAS_EMM || command == NAS_ESM) -> {
                 // Direction (1 up, 2 down), length, a byte, the NAS message as sent over the air.
