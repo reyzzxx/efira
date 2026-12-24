@@ -204,13 +204,21 @@ internal fun SimSwitch(sims: List<ResolvedSim>, picked: Int, onSim: (Int) -> Uni
     SimSlotSwitch(remember(read) { read }, picked, onSim, modifier)
 }
 
+/** The phone's SIMs that are turned off, of those not in [read]. */
+private fun SimMenuHost?.turnedOff(read: List<Int>): List<Int> =
+    this?.phone?.list.orEmpty().filter { phone -> !phone.enabled && phone.slot !in read }.map { it.slot }
+
+/** Whether [SimSlotSwitch] shows for the SIMs in [read]: it leaves the title less room. */
+@Composable
+internal fun simSwitchShown(read: List<Int>): Boolean = read.isNotEmpty() && (read + LocalSimMenu.current.turnedOff(read)).distinct().size >= 2
+
 /** [SimSwitch] by the slots read; [icon] false leaves out the SIM icon (28 dp) where the row is short of room. */
 @Composable
 internal fun SimSlotSwitch(read: List<Int>, picked: Int, onSim: (Int) -> Unit, modifier: Modifier = Modifier, icon: Boolean = true) {
     if (read.isEmpty()) return
     val colors = appColors
     val host = LocalSimMenu.current
-    val off = host?.phone?.list.orEmpty().filter { phone -> !phone.enabled && phone.slot !in read }.map { it.slot }
+    val off = host.turnedOff(read)
     val slots = (read + off).distinct().sorted()
     if (slots.size < 2) return
     val shown = if (picked in read) picked else read.first()

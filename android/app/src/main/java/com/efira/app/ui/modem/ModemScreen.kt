@@ -353,6 +353,7 @@ private fun ModemPage(
     var options by remember { mutableStateOf(false) }
     var engineering by remember { mutableStateOf(false) }
     var more by remember { mutableStateOf(false) }
+    var askReattach by remember { mutableStateOf(false) }
     // Registered first, so later back handlers (speed test, sheets) take precedence.
     val recording by services.modem.recording.collectAsStateWithLifecycle()
     var leaving by remember { mutableStateOf(false) }
@@ -708,6 +709,22 @@ private fun ModemPage(
     // Whether the shown SIM is served from a satellite, by its cell's network or Android's word.
     fun satelliteOf(shown: ResolvedSim?): Boolean =
         shown != null && com.efira.app.modem.Satellite.serves(shown.primary?.cell, view?.android?.get(shown.sim.slot)?.network)
+    val reattachFamily by services.modem.family.collectAsStateWithLifecycle()
+    val reattachThroughAndroid by services.modem.forcingByAndroid.collectAsStateWithLifecycle()
+    val reattachStatus by services.modem.reattaching.collectAsStateWithLifecycle()
+    val reattachWays = com.efira.app.modem.Reattach.on(
+        restartTools(liveState.source?.rooted == true, reattachFamily, services.modem.forcingViaShizuku || reattachThroughAndroid),
+    )
+    // A failure is told once, by the screen that saw it run.
+    val sawReattach = remember { longArrayOf(0L) }
+    LaunchedEffect(reattachStatus) {
+        val status = reattachStatus ?: return@LaunchedEffect
+        if (status.running) sawReattach[0] = status.startedAt
+        else if (sawReattach[0] == status.startedAt) {
+            sawReattach[0] = 0L
+            status.error?.let { android.widget.Toast.makeText(context, context.getString(R.string.modem_reattach_failed, it), android.widget.Toast.LENGTH_LONG).show() }
+        }
+    }
     val pageTitle: @Composable () -> Unit = {
         TopBar(
             // With no service, the title uses the SIM's last mode.
@@ -733,6 +750,8 @@ private fun ModemPage(
                 liveSession?.lastReadingAt != null -> LockButton(held = false) { player.hold(mark = services.settings.modemMarkOnHold.value) }
                 else -> null
             },
+            // Live only: a held page would not show what it does.
+            reattach = if (holding || reattachWays.isEmpty()) null else ReattachAction(reattachStatus?.running == true) { askReattach = true },
         )
     }
     // The kept reading when there is no service; none while a card explains why (cases below).
@@ -1511,6 +1530,13 @@ private fun ModemPage(
                     more = false
                     logs = true
                 }
+                // Where the title bar has no room for its button.
+                if (!holding && reattachWays.isNotEmpty() && reattachStatus?.running != true && !reattachInBar(sims.map { it.sim.slot })) {
+                    MenuRow(R.drawable.ic_refresh, stringResource(R.string.modem_reattach)) {
+                        more = false
+                        askReattach = true
+                    }
+                }
                 // Shannon's service menu driven directly, for phones whose engineering menu shows nothing.
                 if (liveState.source == SourceKind.SHANNON) {
                     MenuRow(R.drawable.ic_wrench, stringResource(R.string.eng_title)) {
@@ -1523,6 +1549,18 @@ private fun ModemPage(
                     more = false
                     ModemService.exit(context)
                 }
+            }
+            MoreMenu(askReattach && nav.section == ModemSection.MODEM && !car.on, with(density) { topBarBottom.toDp() }, { askReattach = false }) {
+                ReattachMenu(
+                    reattachWays,
+                    onPick = { way ->
+                        askReattach = false
+                        val slot = sim?.sim?.slot ?: simPicked
+                        if (inCall(context)) android.widget.Toast.makeText(context, R.string.modem_reattach_in_call, android.widget.Toast.LENGTH_SHORT).show()
+                        else services.modem.startReattach(slot, way)
+                    },
+                    onCancel = { askReattach = false },
+                )
             }
             AnimatedVisibility(accessPage, Modifier.acrossSides(), enter = fadeIn(), exit = fadeOut(tween(260)) + slideOutVertically(tween(320)) { it / 12 }) {
                 ModemAccessPage(services) {
@@ -1833,6 +1871,7 @@ private fun TopBar(
     onMore: () -> Unit,
     held: String?,
     lock: LockButton?,
+    reattach: ReattachAction?,
     modifier: Modifier = Modifier,
 ) {
     // Only what the bar shows is passed on; it rarely changes between readings, so the bar usually skips recomposition
@@ -1841,7 +1880,7 @@ private fun TopBar(
     val read = sims.map { it.sim.slot }
     TitleBar(
         title?.mode, title?.aggregation, sim?.sim?.limited == true, sim?.let(::networkName), voice, satellite, remember(read) { read }, picked, onSim,
-        noServiceSince, noServiceAt, unserved, onOptions, onMore, held, lock?.held, lock?.onClick, modifier,
+        noServiceSince, noServiceAt, unserved, onOptions, onMore, held, lock?.held, lock?.onClick, reattach?.running, reattach?.onClick, modifier,
     )
 }
 
@@ -1865,6 +1904,9 @@ private fun TitleBar(
     held: String?,
     lockHeld: Boolean?,
     onLock: (() -> Unit)?,
+    /** Null: no reattach button. */
+    reattaching: Boolean?,
+    onReattach: (() -> Unit)?,
     modifier: Modifier,
 ) {
     val colors = appColors
@@ -1930,6 +1972,7 @@ private fun TitleBar(
         )
         Row(Modifier.titleSide(), verticalAlignment = Alignment.CenterVertically) {
             SimSlotSwitch(slots, picked, onSim, Modifier.padding(end = 6.dp))
+            if (reattaching != null && onReattach != null && reattachInBar(slots)) ReattachButton(reattaching, onReattach)
             if (lockHeld != null && onLock != null) HoldLockButton(lockHeld, onLock)
             // Sliders, since the gear is Settings in the floating bar.
             BarButton(R.drawable.ic_sliders, stringResource(R.string.modem_options), onOptions)

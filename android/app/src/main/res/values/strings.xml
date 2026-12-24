@@ -790,6 +790,16 @@
     <string name="modem_radio_cycle_action">Cycle</string>
     <string name="modem_radio_cycling">Cycling…</string>
     <string name="modem_radio_cycle_done">Radio online again (%1$d s).</string>
+    <string name="modem_reattach">Reattach</string>
+    <string name="modem_reattaching">Reattaching</string>
+    <string name="modem_reattach_ask">Reattach?</string>
+    <string name="modem_reattach_ask_hint">Calls and mobile data drop for a few seconds. Wi-Fi stays up.</string>
+    <string name="modem_reattach_radio_hint">Like airplane mode: looks for a cell again</string>
+    <string name="modem_reattach_data">Mobile data only</string>
+    <string name="modem_reattach_data_hint">Detaches and attaches again on the same cell</string>
+    <string name="modem_reattach_cancel">Cancel</string>
+    <string name="modem_reattach_in_call">Not during a call</string>
+    <string name="modem_reattach_failed">Reattach: %1$s</string>
     <string name="modem_efs_flush">Sync EFS to flash</string>
     <string name="modem_efs_flush_hint">Commits pending NV/EFS changes before restarting the phone or modem.</string>
     <string name="modem_efs_flush_action">Sync</string>

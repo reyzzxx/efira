@@ -1874,6 +1874,30 @@ class ModemMonitor(
         failure
     }
 
+    private val reattachState = MutableStateFlow<ReattachStatus?>(null)
+
+    /** The title bar's reattach; null before the first. */
+    val reattaching: StateFlow<ReattachStatus?> get() = reattachState
+
+    /**
+     * Has the SIM find its network anew ([way]) in the monitor's scope, so it outlives the UI that asked, and waits until
+     * the SIM is served again. Does nothing while one runs or the modem restarts.
+     */
+    fun startReattach(slot: Int, way: Reattach) {
+        if (reattachState.value?.running == true || restartState.value?.running == true) return
+        val started = System.currentTimeMillis()
+        reattachState.value = ReattachStatus(true, started)
+        scope.launch {
+            val failure = when (way) {
+                Reattach.RADIO -> cycleRadio(slot)
+                Reattach.DATA -> reattach(slot)
+            }
+            val since = System.currentTimeMillis()
+            val back = failure != null || kotlinx.coroutines.withTimeoutOrNull(REATTACH_WAIT_MS) { state.first { it.served(slot, since) } } != null
+            reattachState.value = ReattachStatus(false, started, failure ?: if (back) null else "no service after ${REATTACH_WAIT_MS / 1000} s")
+        }
+    }
+
     /** Restarts shared_modem_platform so it re-reads combination files; null on success, else the error. */
     suspend fun restartShannonPlatform(): String? = kotlinx.coroutines.withContext(Dispatchers.IO) {
         val failure = runCatching { ueCapModule.restartPlatform() }.exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName }
@@ -2097,6 +2121,9 @@ class ModemMonitor(
 
         /** A root action of another modem family. */
         const val NOT_ON_THIS_MODEM = "not available on this modem"
+
+        /** How long a reattached SIM may take to be served again. */
+        const val REATTACH_WAIT_MS = 60_000L
 
         /**
          * [simBack]: the longest wait for the SIM, and the time its system gets to set its network types (MIUI on an X52
