@@ -35,7 +35,7 @@ class NbiotSatelliteLogTest {
         at, 900,
         listOfNotNull(
             SdmSimRaw(0, 1, "SIM", true, mapOf(SdmRaw.key(1, 0) to SdmItem(50, byteArrayOf(0x17)))),
-            SdmSimRaw(1, 7, "Satellite", true, mapOf(SdmRaw.key(1, 0) to SdmItem(50, byteArrayOf(0x17)))).takeIf { at < START + ON * 1_000 },
+            SdmSimRaw(1, 7, "Satellite", true, mapOf(SdmRaw.key(1, 0) to SdmItem(50, byteArrayOf(0x17)), SdmDecode.androidLevelKey to SdmDecode.androidLevel(200, if (at < START + 25_000) -128 else -137, -14, 0)!!)).takeIf { at < START + ON * 1_000 },
         ),
     )
 
@@ -64,6 +64,9 @@ class NbiotSatelliteLogTest {
             assertEquals(304003L, back.satellite(second)!!.primary!!.cellId)
             assertEquals("Standalone", back.satellite(second)!!.diag!!.nbiot!!.operationMode)
         }
+        assertEquals(-128.0, back.satellite(20)!!.primary!!.rsrp!!, 0.0)
+        assertEquals(-137.0, back.satellite(30)!!.primary!!.rsrp!!, 0.0)
+        assertEquals(0.0, back.satellite(30)!!.primary!!.sinr!!, 0.0)
         assertNull(back.satellite(ON + 1))
         assertNull(back.view(START + 10_000L).nbiot[1]!!.satellite)
         val told = back.view(START + 20_000L).nbiot.getValue(1)
@@ -83,6 +86,7 @@ class NbiotSatelliteLogTest {
         assertNotEquals(304003L, cell!!.cellId)
         assertNotEquals(4003, cell.tac)
         assertEquals("901-98", session.satellite(20)!!.carrier)
+        assertEquals(-128.0, cell.rsrp!!, 0.0)
         // The same made-up cell in the reading and in the broadcast.
         assertEquals(cell.cellId, session.view(session.firstReadingAt!! + 20_000L).nbiot.getValue(1).cellId)
         // The satellite's place is out with every other.

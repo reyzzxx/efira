@@ -173,6 +173,8 @@ class ShannonSource(
             }
             val heard = carrier?.let { broadcast.item(slot + 1, card?.network, it, umtsCarriers[slot]!!.second, now, keep = !connected) }
             if (heard != null) items = items + (SdmDecode.umtsHeardKey to heard)
+            // The modem measures an NB-IoT cell in no item; its RIL tells Android.
+            if (card != null && SdmDecode.onNbiot(slot, decoding)) androidLevel(card.subscriptionId)?.let { items = items + (SdmDecode.androidLevelKey to it) }
             sims += SdmSimRaw(slot, card?.subscriptionId ?: (slot + 1), card?.carrier.orEmpty(), card != null, items)
         }
         lastRoundAt = now
@@ -205,6 +207,16 @@ class ShannonSource(
         } catch (_: Exception) {
             // The next round asks again.
         }
+    }
+
+    /** The LTE level Android holds for a SIM; the RIL reports it on change, every few seconds at most. */
+    private fun androidLevel(subscription: Int): SdmItem? {
+        // Its time needs Android 11.
+        if (android.os.Build.VERSION.SDK_INT < 30) return null
+        val signal = runCatching { context.getSystemService(TelephonyManager::class.java)?.createForSubscriptionId(subscription)?.signalStrength }.getOrNull() ?: return null
+        val lte = signal.getCellSignalStrengths(android.telephony.CellSignalStrengthLte::class.java).firstOrNull() ?: return null
+        val age = (android.os.SystemClock.elapsedRealtime() - signal.timestampMillis).coerceIn(0, Int.MAX_VALUE.toLong()).toInt()
+        return SdmDecode.androidLevel(age, lte.rsrp, lte.rsrq, lte.rssnr)
     }
 
     /** [network]: MCC+MNC of the SIM's current network ("26202"), else the SIM's own; empty if unknown. */

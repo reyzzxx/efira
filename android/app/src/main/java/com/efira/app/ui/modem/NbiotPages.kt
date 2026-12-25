@@ -63,8 +63,8 @@ internal fun NbiotDataPage(
         Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // A modem that tells no level tells no traffic either (Shannon): unknown, not zero.
-        val counted = dl != null || ul != null || nbiot.rsrp != null
+        // A modem that names no channel counts no traffic either (Shannon): unknown, not zero.
+        val counted = dl != null || ul != null || nbiot.earfcn != null || nbiot.pci != null
         NbiotTotal("Thput DL", if (counted) dl?.kbps ?: 0.0 else null, Modifier.weight(1f))
         NbiotTotal("Thput UL", if (counted) ul?.kbps ?: 0.0 else null, Modifier.weight(1f))
     }

@@ -44,7 +44,8 @@ class SightCollector internal constructor(
                 read = samples.size
                 while (now != null && read > 0 && samples[read - 1].at >= now.since) read--
             }
-            val on = now?.cell ?: return null
+            // A satellite is no mast to be placed by where it was heard.
+            val on = now?.cell?.takeUnless(Satellite::cellIs) ?: return null
             val id = on.cellId ?: return null
             val places = placesUpTo(at)
             val sights = ArrayList<Sight>()

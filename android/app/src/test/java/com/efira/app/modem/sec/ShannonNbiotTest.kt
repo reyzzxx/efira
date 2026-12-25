@@ -11,9 +11,11 @@ import com.efira.app.modem.qc.L3Message
 import com.efira.app.modem.qc.QcLogRaw
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import kotlin.random.Random
@@ -139,6 +141,36 @@ class ShannonNbiotTest {
         // The moment before, read again from the log, still has it.
         assertEquals(304003L, reading(round(2_500), sdm.copy())!!.primary!!.cellId)
         assertNull(reading(round(900), sdm.copy())!!.primary)
+    }
+
+    /** What Android had of the cell's level: RSRP −137 dBm, RSRQ −20 dB, SNR −1 dB, and −124, −12, 0. */
+    @Test
+    fun theLevelIsAndroids() {
+        fun withLevel(at: Long, level: SdmItem?): SdmRaw {
+            val sim = round(at).sims.single()
+            return SdmRaw(at, 900, listOf(SdmSimRaw(sim.slot, sim.subscriptionId, sim.carrier, sim.known, sim.items + listOfNotNull(level?.let { SdmDecode.androidLevelKey to it }))))
+        }
+        // Off NB-IoT the item says nothing.
+        assertFalse(SdmDecode.onNbiot(1, sdm))
+        assertNull(reading(withLevel(900, SdmDecode.androidLevel(0, -90, -10, 20)))!!.primary)
+        message("01010203001a00405550c80a621f460094706000ff2e02701b02aca13200000000")
+        assertTrue(SdmDecode.onNbiot(1, sdm))
+        assertFalse(SdmDecode.onNbiot(0, sdm))
+        val low = reading(withLevel(2_000, SdmDecode.androidLevel(300, -137, -20, -1)))!!
+        assertEquals(listOf(-137.0, -20.0, -1.0), low.primary!!.run { listOf(rsrp, rsrq, sinr) })
+        assertEquals(listOf(-137.0, -20.0, -1.0), low.diag!!.nbiot!!.run { listOf(rsrp, rsrq, snr) })
+        val high = reading(withLevel(3_000, SdmDecode.androidLevel(300, -124, -12, 0)))!!
+        assertEquals(listOf(-124.0, -12.0, 0.0), high.primary!!.run { listOf(rsrp, rsrq, sinr) })
+        // The log leaves out trailing zeros.
+        val trimmed = SdmDecode.androidLevel(0, -124, -12, 0)!!.bytes.copyOf(2)
+        assertEquals(0.0, reading(withLevel(4_000, SdmItem(0, trimmed)))!!.primary!!.sinr!!, 0.0)
+        // Android has no value: no level at all, or only that one missing.
+        assertNull(SdmDecode.androidLevel(0, Int.MAX_VALUE, -12, 0))
+        assertNull(reading(withLevel(5_000, SdmDecode.androidLevel(0, -124, -12, Int.MAX_VALUE)))!!.primary!!.sinr)
+        // The next round without it, off the cell again.
+        assertNull(reading(round(6_000))!!.primary!!.rsrp)
+        reading(round(7_000, known = false))
+        assertFalse(SdmDecode.onNbiot(1, sdm))
     }
 
     @Test

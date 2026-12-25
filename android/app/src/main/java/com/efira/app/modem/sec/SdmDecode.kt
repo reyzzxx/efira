@@ -317,20 +317,48 @@ object SdmDecode {
     }
 
     /**
-     * The NB-IoT cell SIM [slot] was on at [at], as its RRC named it. The readings know nothing of it: an Exynos 5400 on a
-     * satellite cell gives no network, channel or level in any item, so the cell has none either.
+     * The NB-IoT cell SIM [slot] was on at [at], as its RRC named it. The modem's readings know nothing of it: an Exynos
+     * 5400 on a satellite cell gives no network, channel or level in any item. Its level is Android's ([androidLevel]).
      */
     private fun nbiotCell(raw: SdmSimRaw, at: Long, state: SdmState): SimRadio? {
         val heard = synchronized(state) { state.nbiotCells[raw.slot + 1]?.lastOrNull { it.at <= at && (it.until ?: Long.MAX_VALUE) > at } } ?: return null
         val cell = RadioCell(
             rat = Rat.LTE, role = CellRole.PRIMARY, mcc = heard.sib.mcc, mnc = heard.sib.mnc, tac = heard.sib.tac,
             cellId = heard.sib.cellId, band = heard.sib.band, bandwidthKhz = 200,
+            rsrp = level(raw, 0), rsrq = level(raw, 1), sinr = level(raw, 2), sinrReported = true,
         )
+        val nbiot = com.efira.app.modem.qc.DiagNbiot(operationMode = heard.operationMode, rsrp = cell.rsrp, rsrq = cell.rsrq, snr = cell.sinr)
         return SimRadio(
             raw.subscriptionId, raw.slot, raw.carrier, NetworkMode.LTE, listOf(cell),
-            DiagStats(1_000, emptyList(), nbiot = com.efira.app.modem.qc.DiagNbiot(operationMode = heard.operationMode)),
+            DiagStats(1_000, emptyList(), nbiot = nbiot),
         )
     }
+
+    /** Whether SIM [slot] (from 0) is on an NB-IoT cell now, as far as the signalling told. */
+    fun onNbiot(slot: Int, state: SdmState): Boolean = synchronized(state) { state.nbiotCells[slot + 1]?.lastOrNull()?.let { it.until == null } == true }
+
+    /** Key of the round item with an NB-IoT cell's level as Android has it from the vendor's RIL; the app's own. */
+    val androidLevelKey: Int = SdmRaw.key(0x86, 0x02)
+
+    /**
+     * The item for [androidLevelKey], one signed byte each: RSRP (dBm), RSRQ and SNR (dB). A value Android doesn't have
+     * (CellInfo.UNAVAILABLE) or none can be is [NO_LEVEL]; null without RSRP.
+     */
+    fun androidLevel(ageMs: Int, rsrp: Int, rsrq: Int, snr: Int): SdmItem? {
+        if (rsrp !in -156..-30) return null
+        // An RSRP under a byte's −128 is common on a satellite: it is stored 100 up.
+        return SdmItem(ageMs, byteArrayOf((rsrp + RSRP_UP).toByte(), (if (rsrq in -50..20) rsrq else NO_LEVEL).toByte(), (if (snr in -30..50) snr else NO_LEVEL).toByte()))
+    }
+
+    private fun level(raw: SdmSimRaw, index: Int): Double? {
+        val bytes = raw.items[androidLevelKey]?.bytes ?: return null
+        // Trailing zeros may be left out: a missing byte is 0.
+        val value = bytes.getOrElse(index) { 0 }.toInt()
+        return if (value == NO_LEVEL) null else (if (index == 0) value - RSRP_UP else value).toDouble()
+    }
+
+    private const val NO_LEVEL = 127
+    private const val RSRP_UP = 100
 
     /** Ends the NB-IoT cells of SIMs that a reading at [at] has elsewhere, or no longer. */
     private fun leaveNbiotCells(at: Long, sims: List<SimRadio>, state: SdmState) = synchronized(state) {
