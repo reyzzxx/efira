@@ -53,7 +53,8 @@ class NtnMetricsLog(private val read: () -> String? = { RootShell.run(COMMAND, 5
     }
 
     companion object {
-        private const val COMMAND = "logcat -d -v epoch -s SconeSatelliteMetricsConverter:I | grep -F Modem-NTN-Metrics | tail -n 3"
+        /** The last 30 s alone: searching a whole buffer of 16 MB took a Pixel 9 seven seconds. */
+        private const val COMMAND = "logcat -b main -t \"\$((\$(date +%s) - 30)).000\" -v epoch -s SconeSatelliteMetricsConverter:I | grep -F Modem-NTN-Metrics | tail -n 3"
         private const val EVERY_MS = 5_000L
 
         /** Absent from a line. */
