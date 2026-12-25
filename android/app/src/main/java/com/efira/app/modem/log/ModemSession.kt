@@ -357,7 +357,7 @@ class ModemSession private constructor(
     private fun ingestServed(slot: Int, at: Long, cell: RadioCell) {
         val track = served[slot]
         val last = if (track.size > 0) track[track.size - 1].value else null
-        val sameRadio = last != null && last.rat == cell.rat && last.pci == cell.pci && last.arfcn == cell.arfcn
+        val sameRadio = last != null && last.sameRadio(cell)
         // Past a handover some modems give the new PCI with the last cell's identity for up to a quarter of a second.
         val left = leftBehind[slot]
         val stale = cell.cellId != null && if (sameRadio) left != null && left.value == cell.cellId && at - left.at < IDENTITY_SETTLE_MS else (last?.cellId ?: left?.value) == cell.cellId

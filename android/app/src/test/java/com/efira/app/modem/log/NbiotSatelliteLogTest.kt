@@ -5,6 +5,7 @@ import com.efira.app.modem.Reading
 import com.efira.app.modem.asn1.MessageDecoder
 import com.efira.app.modem.qc.QcLogRaw
 import com.efira.app.modem.qc.hexToBytes
+import com.efira.app.modem.sec.NtnMetricsLog
 import com.efira.app.modem.sec.SdmDecode
 import com.efira.app.modem.sec.SdmItem
 import com.efira.app.modem.sec.SdmRaw
@@ -35,9 +36,13 @@ class NbiotSatelliteLogTest {
         at, 900,
         listOfNotNull(
             SdmSimRaw(0, 1, "SIM", true, mapOf(SdmRaw.key(1, 0) to SdmItem(50, byteArrayOf(0x17)))),
-            SdmSimRaw(1, 7, "Satellite", true, mapOf(SdmRaw.key(1, 0) to SdmItem(50, byteArrayOf(0x17)), SdmDecode.androidLevelKey to SdmDecode.androidLevel(200, if (at < START + 25_000) -128 else -137, -14, 0)!!)).takeIf { at < START + ON * 1_000 },
+            SdmSimRaw(1, 7, "Satellite", true, mapOf(SdmRaw.key(1, 0) to SdmItem(50, byteArrayOf(0x17)), SdmDecode.androidLevelKey to SdmDecode.androidLevel(200, if (at < START + 25_000) -128 else -137, -14, 0)!!) + metrics(at)).takeIf { at < START + ON * 1_000 },
         ),
     )
+
+    /** From second 35 on, the phone's satellite service has told of the cell, its channel first of all. */
+    private fun metrics(at: Long): Map<Int, SdmItem> = if (at < START + 35_000) emptyMap() else
+        mapOf(SdmDecode.ntnMetricsKey to NtnMetricsLog.item(NtnMetricsLog.Metrics(START + 34_900, 229_362, -139, -23, -116, -15), at))
 
     private fun demo(file: File) {
         val state = SdmState()
@@ -67,11 +72,20 @@ class NbiotSatelliteLogTest {
         assertEquals(-128.0, back.satellite(20)!!.primary!!.rsrp!!, 0.0)
         assertEquals(-137.0, back.satellite(30)!!.primary!!.rsrp!!, 0.0)
         assertEquals(0.0, back.satellite(30)!!.primary!!.sinr!!, 0.0)
+        assertNull(back.satellite(30)!!.primary!!.arfcn)
+        val told = back.satellite(35)!!.primary!!
+        assertEquals(229_362, told.arfcn)
+        assertEquals(listOf(-139.0, -23.0, -116.0, -15.0), told.run { listOf(rsrp, rsrq, rssi, sinr) })
+        // Android's level is the newer one later on; it has no SINR worth it.
+        assertEquals(-137.0, back.satellite(38)!!.primary!!.rsrp!!, 0.0)
+        assertEquals(-15.0, back.satellite(38)!!.primary!!.sinr!!, 0.0)
+        // One cell all the time: its channel becoming known is no change of cell.
+        assertEquals(1, back.allEvents().count { it.slot == 1 && "Cell" in it.title })
         assertNull(back.satellite(ON + 1))
         assertNull(back.view(START + 10_000L).nbiot[1]!!.satellite)
-        val told = back.view(START + 20_000L).nbiot.getValue(1)
-        assertEquals(16, told.nprachRepetitions)
-        assertEquals(10.22, told.satellite!!.orbit!!.longitude, 0.01)
+        val block = back.view(START + 20_000L).nbiot.getValue(1)
+        assertEquals(16, block.nprachRepetitions)
+        assertEquals(10.22, block.satellite!!.orbit!!.longitude, 0.01)
     }
 
     @Test

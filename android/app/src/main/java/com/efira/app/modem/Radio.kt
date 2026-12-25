@@ -88,6 +88,13 @@ data class RadioCell(
         }
     }
 
+    /**
+     * Whether [other] is on the same carrier with the same PCI. An NB-IoT cell known by its identity alone may tell its
+     * channel later: that is the same cell.
+     */
+    fun sameRadio(other: RadioCell): Boolean = rat == other.rat && pci == other.pci &&
+        (arfcn == other.arfcn || pci == null && (arfcn == null || other.arfcn == null) && cellId != null && cellId == other.cellId)
+
     private val channelBand: Int? get() = arfcn?.let {
         when (rat) {
             Rat.LTE -> lteBandForEarfcn(it)

@@ -318,16 +318,27 @@ object SdmDecode {
 
     /**
      * The NB-IoT cell SIM [slot] was on at [at], as its RRC named it. The modem's readings know nothing of it: an Exynos
-     * 5400 on a satellite cell gives no network, channel or level in any item. Its level is Android's ([androidLevel]).
+     * 5400 on a satellite cell gives no network, channel or level in any item. Its level is Android's ([androidLevel]) or,
+     * with its channel, the satellite service's ([NtnMetricsLog]), whichever is newer.
      */
     private fun nbiotCell(raw: SdmSimRaw, at: Long, state: SdmState): SimRadio? {
         val heard = synchronized(state) { state.nbiotCells[raw.slot + 1]?.lastOrNull { it.at <= at && (it.until ?: Long.MAX_VALUE) > at } } ?: return null
+        val told = raw.items[ntnMetricsKey]
+        val metrics = told?.let { Bytes(it.bytes) }
+        fun told(at: Int): Double? = metrics?.s16(at)?.takeIf { it != NtnMetricsLog.NONE }?.toDouble()
+        val newer = told != null && told.ageMs <= (raw.items[androidLevelKey]?.ageMs ?: Int.MAX_VALUE)
+        val sinr = told(10)
         val cell = RadioCell(
             rat = Rat.LTE, role = CellRole.PRIMARY, mcc = heard.sib.mcc, mnc = heard.sib.mnc, tac = heard.sib.tac,
             cellId = heard.sib.cellId, band = heard.sib.band, bandwidthKhz = 200,
-            rsrp = level(raw, 0), rsrq = level(raw, 1), sinr = level(raw, 2), sinrReported = true,
+            arfcn = metrics?.u32(0),
+            rsrp = told(4).takeIf { newer } ?: level(raw, 0), rsrq = told(6).takeIf { newer } ?: level(raw, 1), rssi = told(8),
+            // Android's hardly moves on a satellite.
+            sinr = sinr ?: level(raw, 2), sinrReported = sinr == null,
         )
-        val nbiot = com.efira.app.modem.qc.DiagNbiot(operationMode = heard.operationMode, rsrp = cell.rsrp, rsrq = cell.rsrq, snr = cell.sinr)
+        val nbiot = com.efira.app.modem.qc.DiagNbiot(
+            earfcn = cell.arfcn?.toLong(), operationMode = heard.operationMode, rsrp = cell.rsrp, rsrq = cell.rsrq, rssi = cell.rssi, snr = cell.sinr,
+        )
         return SimRadio(
             raw.subscriptionId, raw.slot, raw.carrier, NetworkMode.LTE, listOf(cell),
             DiagStats(1_000, emptyList(), nbiot = nbiot),
@@ -336,6 +347,9 @@ object SdmDecode {
 
     /** Whether SIM [slot] (from 0) is on an NB-IoT cell now, as far as the signalling told. */
     fun onNbiot(slot: Int, state: SdmState): Boolean = synchronized(state) { state.nbiotCells[slot + 1]?.lastOrNull()?.let { it.until == null } == true }
+
+    /** Key of the round item with what the satellite service logs of the cell ([NtnMetricsLog]); the app's own too. */
+    val ntnMetricsKey: Int = SdmRaw.key(0x86, 0x03)
 
     /** Key of the round item with an NB-IoT cell's level as Android has it from the vendor's RIL; the app's own. */
     val androidLevelKey: Int = SdmRaw.key(0x86, 0x02)

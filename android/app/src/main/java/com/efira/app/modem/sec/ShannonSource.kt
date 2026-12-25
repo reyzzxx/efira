@@ -67,6 +67,7 @@ class ShannonSource(
 
     /** The codec bandwidth of a call, on a Pixel ([ImsCodecLog]). */
     private val imsCodec = if (ShannonNv.pixel) ImsCodecLog() else null
+    private val ntnMetrics = if (ShannonNv.pixel) NtnMetricsLog() else null
 
     /** Time of the last round. */
     private var lastRoundAt = 0L
@@ -157,6 +158,7 @@ class ShannonSource(
         // The helper reports RTP for a few seconds past its last packet.
         val media = listOf(3, 4).any { (shared[SdmRaw.key(0x83, it)]?.ageMs ?: Int.MAX_VALUE) < RTP_FRESH_MS }
         imsCodec?.item(media, now)?.let { shared = shared + (SdmDecode.imsCodecKey to it) }
+        val metrics = ntnMetrics?.item((0..1).any { SdmDecode.onNbiot(it, decoding) }, now)
         // The modem's radio 1 is the first SIM slot.
         for (slot in shownSlots(cards.map { it.slot }, (0..1).filter { !byRadio[it + 1].isNullOrEmpty() })) {
             val card = cards.firstOrNull { it.slot == slot }
@@ -173,8 +175,11 @@ class ShannonSource(
             }
             val heard = carrier?.let { broadcast.item(slot + 1, card?.network, it, umtsCarriers[slot]!!.second, now, keep = !connected) }
             if (heard != null) items = items + (SdmDecode.umtsHeardKey to heard)
-            // The modem measures an NB-IoT cell in no item; its RIL tells Android.
-            if (card != null && SdmDecode.onNbiot(slot, decoding)) androidLevel(card.subscriptionId)?.let { items = items + (SdmDecode.androidLevelKey to it) }
+            // The modem measures an NB-IoT cell in no item; its RIL tells Android, and a satellite's cell the phone's service.
+            if (card != null && SdmDecode.onNbiot(slot, decoding)) {
+                androidLevel(card.subscriptionId)?.let { items = items + (SdmDecode.androidLevelKey to it) }
+                metrics?.let { items = items + (SdmDecode.ntnMetricsKey to it) }
+            }
             sims += SdmSimRaw(slot, card?.subscriptionId ?: (slot + 1), card?.carrier.orEmpty(), card != null, items)
         }
         lastRoundAt = now

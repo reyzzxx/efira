@@ -38,7 +38,10 @@ private val LTE_CHANNELS = listOf(
     LteChannels(103, 70646, 70655, 757.0), LteChannels(106, 70656, 70705, 935.0),
 )
 
-private fun lteChannels(earfcn: Int): LteChannels? = LTE_CHANNELS.firstOrNull { earfcn >= it.first && earfcn <= it.last }
+/** Bands for satellites (TS 36.102, table 5.4A.2-1), apart from [LTE_BANDS]: a phone uses them only in its satellite mode. */
+private val SATELLITE_CHANNELS = listOf(LteChannels(255, 228736, 229075, 1525.0), LteChannels(256, 229076, 229375, 2170.0))
+
+private fun lteChannels(earfcn: Int): LteChannels? = (LTE_CHANNELS + SATELLITE_CHANNELS).firstOrNull { earfcn >= it.first && earfcn <= it.last }
 
 /** The band of a downlink EARFCN; LTE channel numbers never overlap, so a channel identifies its band. */
 fun lteBandForEarfcn(earfcn: Int): Int? = lteChannels(earfcn)?.band
