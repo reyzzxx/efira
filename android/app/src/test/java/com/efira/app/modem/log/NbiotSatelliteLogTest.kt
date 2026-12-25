@@ -5,6 +5,7 @@ import com.efira.app.modem.Reading
 import com.efira.app.modem.asn1.MessageDecoder
 import com.efira.app.modem.qc.QcLogRaw
 import com.efira.app.modem.qc.hexToBytes
+import com.efira.app.modem.qc.NbiotReads
 import com.efira.app.modem.sec.NtnMetricsLog
 import com.efira.app.modem.sec.SdmDecode
 import com.efira.app.modem.sec.SdmItem
@@ -42,7 +43,7 @@ class NbiotSatelliteLogTest {
 
     /** From second 35 on, the phone's satellite service has told of the cell, its channel first of all. */
     private fun metrics(at: Long): Map<Int, SdmItem> = if (at < START + 35_000) emptyMap() else
-        mapOf(SdmDecode.ntnMetricsKey to NtnMetricsLog.item(NtnMetricsLog.Metrics(START + 34_900, 229_362, -139, -23, -116, -15), at))
+        mapOf(SdmDecode.ntnMetricsKey to NtnMetricsLog.item(NtnMetricsLog.Metrics(START + 34_900, 229_362, -139, -23, -116, -15, -189, NbiotReads(4, 132, 4, 0)), at))
 
     private fun demo(file: File) {
         val state = SdmState()
@@ -190,6 +191,14 @@ class NbiotSatelliteLogTest {
         assertNull(after.nbiot.getValue(1).satellite!!.orbit)
         assertEquals(550, after.nbiot.getValue(1).satellite!!.offsetMs)
         assertEquals(229_362, session.satellite(38)!!.primary!!.arfcn)
+        // The ground station's delay would tell the time of day.
+        assertNotNull(before.nbiot.getValue(1).satellite!!.feederDriftNs)
+        assertNull(after.nbiot.getValue(1).satellite!!.run { feederMs ?: feederDriftNs })
+        for (log in listOf(ModemSession.load(file, decoder), session)) {
+            val nbiot = log.satellite(38)!!.diag!!.nbiot!!
+            assertEquals(-189, nbiot.frequencyOffset)
+            assertEquals(NbiotReads(4, 132, 4, 0), nbiot.reads)
+        }
     }
 
     private companion object {

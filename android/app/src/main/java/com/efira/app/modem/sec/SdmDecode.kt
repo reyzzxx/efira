@@ -356,7 +356,8 @@ object SdmDecode {
         // Nobody says that the signal is lost: nothing tells of the cell any more.
         if (at - maxOf(heard.at, at - (told?.ageMs ?: Int.MAX_VALUE), at - (raw.items[androidLevelKey]?.ageMs ?: Int.MAX_VALUE)) > SILENT_MS) return null
         val metrics = told?.let { Bytes(it.bytes) }
-        fun told(at: Int): Double? = metrics?.s16(at)?.takeIf { it != NtnMetricsLog.NONE }?.toDouble()
+        fun count(at: Int): Int? = metrics?.takeIf { at < 12 || it.size >= at + 2 }?.s16(at)?.takeIf { it != NtnMetricsLog.NONE }
+        fun told(at: Int): Double? = count(at)?.toDouble()
         val fresh = told != null && told.ageMs <= METRICS_FRESH_MS
         val newer = fresh && told!!.ageMs <= (raw.items[androidLevelKey]?.ageMs ?: Int.MAX_VALUE)
         // 0 where nothing is measured, as the RSRP is then.
@@ -371,6 +372,9 @@ object SdmDecode {
         )
         val nbiot = com.efira.app.modem.qc.DiagNbiot(
             earfcn = cell.arfcn?.toLong(), operationMode = heard.operationMode, rsrp = cell.rsrp, rsrq = cell.rsrq, rssi = cell.rssi, snr = cell.sinr,
+            // Like the SINR, nothing measured without an RSRP.
+            frequencyOffset = count(12).takeIf { fresh && count(4) != null },
+            reads = listOf(14, 16, 18, 20).mapNotNull(::count).takeIf { it.size == 4 }?.let { com.efira.app.modem.qc.NbiotReads(it[0], it[1], it[2], it[3]) },
         )
         return SimRadio(
             raw.subscriptionId, raw.slot, raw.carrier, NetworkMode.LTE, listOf(cell),

@@ -1,5 +1,6 @@
 package com.efira.app.modem.sec
 
+import com.efira.app.modem.qc.NbiotReads
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -17,6 +18,10 @@ class NtnMetricsLogTest {
         val told = NtnMetricsLog.latest(log, 1_798_192_290_000)!!
         assertEquals(1_798_192_302_077, told.at)
         assertEquals(listOf<Int?>(229_362, -139, -15, -115, -15), told.run { listOf(earfcn, rsrp, rsrq, rssi, sinr) })
+        assertEquals(-2, told.frequencyOffset)
+        assertNull(told.reads)
+        val counted = line("1798192302.077", -139, -15).replace("\"rach_cnt\":0", "\"mib_crc_failure_cnt\":132,\"mib_read_success_cnt\":4,\"mib_read_timeout_cnt\":1,\"rach_cnt\":0,\"sib1_crc_failure_cnt\":13,\"sib1_read_success_cnt\":4")
+        assertEquals(NbiotReads(4, 132, 4, 13), NtnMetricsLog.latest(counted, 0)!!.reads)
         // Only an earlier stay's, no channel, no level, nothing.
         assertNull(NtnMetricsLog.latest(log, 1_798_192_400_000))
         assertNull(NtnMetricsLog.latest(line("1798192302.077", -139, -15, earfcn = 0), 0))

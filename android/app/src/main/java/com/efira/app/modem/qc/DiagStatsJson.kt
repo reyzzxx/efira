@@ -208,7 +208,8 @@ private fun json(n: DiagNbiot, code: (Rat, Int) -> Int): JSONObject = JSONObject
     .long("earfcn", n.earfcn).long("ul_earfcn", n.ulEarfcn).int("pci", n.pci?.let { code(Rat.LTE, it) })
     .text("op", n.operationMode).number("bw", n.bandwidthMhz).int("tx", n.txAntennas).number("scs", n.scsKhz)
     .apply { n.accessBarring?.let { put("ab", it) } }
-    .int("srxlev", n.srxlev).int("rank", n.rank).int("ta", n.timingAdvance)
+    .int("srxlev", n.srxlev).int("rank", n.rank).int("ta", n.timingAdvance).int("fo", n.frequencyOffset)
+    .apply { n.reads?.let { put("reads", JSONArray().put(it.mib).put(it.mibFailed).put(it.sib1).put(it.sib1Failed)) } }
     .number("rsrp", n.rsrp).number("rsrq", n.rsrq).number("rssi", n.rssi).number("snr", n.snr)
     .numbers("rsrp_rx", n.rsrpRx).numbers("rsrq_rx", n.rsrqRx).numbers("rssi_rx", n.rssiRx).numbers("snr_rx", n.snrRx)
     .apply {

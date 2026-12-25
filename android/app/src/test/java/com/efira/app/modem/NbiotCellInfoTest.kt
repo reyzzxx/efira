@@ -42,6 +42,9 @@ class NbiotCellInfoTest {
         assertEquals(550, satellite.offsetMs)
         assertEquals(240, satellite.validS)
         assertEquals(256.6, satellite.feederMs!!, 0.1)
+        assertEquals(38_467_000.0, satellite.feederM!!, 5_000.0)
+        // The ground station is in the north too: it goes away as the satellite sinks south.
+        assertEquals(8.4, satellite.feederRecedingMs!!, 0.3)
     }
 
     @Test
@@ -83,6 +86,29 @@ class NbiotCellInfoTest {
         assertEquals(184.0, berlin.azimuth, 1.0)
         assertEquals(28.7, berlin.elevation, 0.5)
         assertEquals(38_700_000.0, berlin.distance, 100_000.0)
+    }
+
+    /** Three moments of one day: its height over the equator and speed differ, the orbit's tilt does not. */
+    @Test
+    fun itSwaysWithItsOrbitsTilt() {
+        val day = listOf(
+            listOf(31904330L, 5750394, -727921) to listOf(-39L, 16, -1188),
+            listOf(31895972L, 5756739, -940132) to listOf(-33L, 40, -726),
+            listOf(31899706L, 5795117, -710177) to listOf(38L, 20, 1213),
+        ).map { (position, velocity) -> SatelliteOrbit.ofStateVectors(position, velocity)!! }
+        for (orbit in day) assertEquals(1.85, orbit.inclination, 0.01)
+        assertEquals(listOf(71.3, 43.7, 72.8), day.map { Math.round(it.speed * 10) / 10.0 })
+        assertEquals(listOf(180.0, 180.0, 0.0), day.map { Math.round(it.course / 45) % 8 * 45.0 })
+        // From 51° N it goes away as it sinks south, and comes nearer again.
+        val doppler = day.map { it.from(LatLon(51.0, 10.0)).dopplerHz(2198.6) }
+        assertEquals(-64.0, doppler[0], 1.5)
+        assertEquals(-40.0, doppler[1], 1.5)
+        assertEquals(63.0, doppler[2], 1.5)
+        // The change of the way over a second is the same.
+        val at = day[2]
+        val later = at.copy(x = at.x + at.vx, y = at.y + at.vy, z = at.z + at.vz)
+        val place = LatLon(51.0, 10.0)
+        assertEquals(later.from(place).distance - at.from(place).distance, at.from(place).receding, 0.01)
     }
 
     @Test

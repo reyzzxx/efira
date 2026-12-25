@@ -27,9 +27,11 @@ import com.efira.app.modem.RadioCell
 import com.efira.app.modem.ResolvedSim
 import com.efira.app.modem.Sample
 import com.efira.app.modem.Satellite
+import com.efira.app.modem.SatelliteOrbit
 import com.efira.app.modem.ServingSatellite
 import com.efira.app.modem.qc.DiagCarrier
 import com.efira.app.modem.qc.DiagNbiot
+import com.efira.app.modem.qc.lteDownlinkMhz
 import com.efira.app.modem.qc.satelliteBandForEarfcn
 import com.efira.app.ui.settings.Card
 import com.efira.app.ui.settings.Text
@@ -177,6 +179,8 @@ internal fun NbiotDedicatedPage(
             Facts("Subcarrier Spacing", nbiot.scsKhz?.let(::nbScs), "TX Antennas", nbiot.txAntennas?.toString())
             Facts("UL EARFCN", nbiot.ulEarfcn?.toString(), "Access Barring", nbiot.accessBarring?.let { if (it) "Enabled" else "Off" })
             Facts("Srxlev / Rank", nbPair(nbiot.srxlev, nbiot.rank), "Timing Advance", taText)
+            nbiot.reads?.let { Facts("MIB Read / Broken", nbPair(it.mib, it.mibFailed), "SIB1 Read / Broken", nbPair(it.sib1, it.sib1Failed)) }
+            nbiot.frequencyOffset?.let { Facts("Frequency Offset", nbSigned(it), null, null) }
             PartLine()
             MatrixLine("RSRP / RSRQ", 2) { col ->
                 if (col == 0) LevelBar(Level.RSRP, nbiot.rsrp, nbiot.rsrp?.let { "${level(it)} dBm" })
@@ -214,7 +218,7 @@ internal fun NbiotDedicatedPage(
         val satellite = cell?.satellite ?: return@AnimatedVisibility
         Column {
             Spacer(Modifier.height(10.dp))
-            SatelliteCard(satellite, sim.primary?.cell?.run { band ?: arfcn?.let(::satelliteBandForEarfcn) }, place)
+            SatelliteCard(satellite, sim.primary?.cell?.run { band ?: arfcn?.let(::satelliteBandForEarfcn) }, sim.primary?.cell?.arfcn?.let(::lteDownlinkMhz), place)
         }
     }
 
@@ -277,10 +281,11 @@ private fun BroadcastCard(cell: NbiotCellInfo) {
 
 /** The way to the satellite tells where the phone is: hidden like the IDs. */
 @Composable
-private fun SatelliteCard(satellite: ServingSatellite, band: Int?, place: LatLon?) {
+private fun SatelliteCard(satellite: ServingSatellite, band: Int?, mhz: Double?, place: LatLon?) {
     val orbit = satellite.orbit
     val look = if (orbit != null && place != null) orbit.from(place) else null
-    val roundTrip = if (look != null && satellite.feederMs != null) 2_000 * look.distance / LIGHT_M_S + satellite.feederMs else null
+    val roundTrip = if (look != null && satellite.feederMs != null) 2_000 * look.distance / SatelliteOrbit.LIGHT_M_S + satellite.feederMs else null
+    val doppler = if (look != null && mhz != null) look.dopplerHz(mhz) else null
     Card {
         Column(Modifier.animateContentSize(tween(200))) {
             TitleChip("Serving Satellite", ModemInk.nr)
@@ -289,8 +294,13 @@ private fun SatelliteCard(satellite: ServingSatellite, band: Int?, place: LatLon
                 if (name != null) Facts("Satellite", name, null, null)
                 Facts("Orbit", orbit.kind, "Altitude", nbKilometres(orbit.altitude))
                 Facts("Longitude", nbDegrees(orbit.longitude, "E", "W"), "Latitude", nbDegrees(orbit.latitude, "N", "S"))
+                Facts("Inclination", String.format(Locale.US, "%.2f°", orbit.inclination), "Moving", nbMoving(orbit))
                 Facts("Distance", hideId(look?.distance?.let(::nbKilometres)), "Round Trip", hideId(roundTrip?.let { "${it.roundToInt()} ms" }))
                 Facts("Elevation", hideId(look?.elevation?.let(::nbWholeDegrees)), "Azimuth", hideId(look?.azimuth?.let(::nbWholeDegrees)))
+                Facts("Doppler", hideId(doppler?.let { "${nbSigned(it.roundToInt())} Hz" }), null, null)
+            }
+            if (satellite.feederMs != null) {
+                Facts("Ground Station", satellite.feederM?.let(::nbKilometres), "Range Rate", satellite.feederRecedingMs?.let { "${nbSigned(it)} m/s" })
             }
             Facts("K-Offset", satellite.offsetMs?.let { "$it ms" }, "Sync Validity", satellite.validS?.let { "$it s" })
             Spacer(Modifier.height(4.dp))
@@ -298,11 +308,17 @@ private fun SatelliteCard(satellite: ServingSatellite, band: Int?, place: LatLon
     }
 }
 
-private const val LIGHT_M_S = 299_792_458.0
-
 private fun nbYesNo(value: Boolean): String = if (value) "Yes" else "No"
 private fun nbKilometres(metres: Double): String = String.format(Locale.US, "%,.0f km", metres / 1000).replace(',', ' ')
 private fun nbWholeDegrees(value: Double): String = "${value.roundToInt()}°".replace('-', '−')
+private fun nbSigned(value: Int): String = String.format(Locale.US, "%+d", value).replace('-', '−').replace("+0", "0")
+private fun nbSigned(value: Double): String = String.format(Locale.US, "%+.1f", value).replace('-', '−')
+
+/** "73 m/s N": over the ground, by the nearest of eight directions. */
+private fun nbMoving(orbit: SatelliteOrbit): String {
+    val to = listOf("N", "NE", "E", "SE", "S", "SW", "W", "NW")[(orbit.course / 45).roundToInt() % 8]
+    return if (orbit.speed < 1_000) "${orbit.speed.roundToInt()} m/s $to" else String.format(Locale.US, "%.1f km/s %s", orbit.speed / 1_000, to)
+}
 private fun nbDegrees(value: Double, positive: String, negative: String): String =
     String.format(Locale.US, "%.2f° %s", Math.abs(value), if (value < 0) negative else positive)
 

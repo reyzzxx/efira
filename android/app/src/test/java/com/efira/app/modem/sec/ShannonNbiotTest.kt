@@ -9,6 +9,7 @@ import com.efira.app.modem.log.SignalMask
 import com.efira.app.modem.qc.L3Layer
 import com.efira.app.modem.qc.L3Message
 import com.efira.app.modem.qc.QcLogRaw
+import com.efira.app.modem.qc.NbiotReads
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -287,6 +288,15 @@ class ShannonNbiotTest {
         // Nothing measured yet: the zeros are no levels, the SINR's neither.
         val unmeasured = NtnMetricsLog.item(NtnMetricsLog.Metrics(0, 229_362, null, null, null, 0), 0)
         assertNull(reading(with(round(200_000), SdmDecode.ntnMetricsKey, unmeasured))!!.primary!!.sinr)
+        // The offset runs out like the levels; an item of before it was read has none.
+        val whole = NtnMetricsLog.item(NtnMetricsLog.Metrics(0, 229_362, -139, -23, -116, -15, 318, NbiotReads(4, 132, 4, 0)), 0).bytes
+        fun nbiot(age: Int, bytes: ByteArray) = reading(with(round(200_000), SdmDecode.ntnMetricsKey, SdmItem(age, bytes)))!!.diag!!.nbiot!!
+        assertEquals(318, nbiot(12_000, whole).frequencyOffset)
+        assertEquals(NbiotReads(4, 132, 4, 0), nbiot(12_000, whole).reads)
+        assertNull(nbiot(119_000, whole).frequencyOffset)
+        assertNull(nbiot(12_000, whole.copyOf(12)).frequencyOffset)
+        assertNull(nbiot(12_000, whole.copyOf(12)).reads)
+        assertEquals(-15.0, nbiot(12_000, whole.copyOf(12)).snr!!, 0.0)
     }
 
     /** An MCC digit of 15, and seven networks where six are the most. */

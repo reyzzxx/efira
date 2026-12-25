@@ -617,6 +617,9 @@ data class NbiotRach(
     val passed: Boolean?,
 )
 
+/** How often the modem read an NB-IoT cell's MIB and SIB1, and how often what it received was broken; counted by the modem. */
+data class NbiotReads(val mib: Int, val mibFailed: Int, val sib1: Int, val sib1Failed: Int)
+
 /** NB-IoT (Cat-NB1/NB2) serving cell, measurements, scheduling, data and random access (Qualcomm 0xB240..0xB250). */
 data class DiagNbiot(
     val earfcn: Long? = null,
@@ -643,6 +646,9 @@ data class DiagNbiot(
     val uplink: NbiotUplink? = null,
     val dci: NbiotDci? = null,
     val rach: NbiotRach? = null,
+    /** How far off the cell's frequency the modem finds itself, as a Pixel's modem counts it: its unit is nowhere told. */
+    val frequencyOffset: Int? = null,
+    val reads: NbiotReads? = null,
 )
 
 /**
@@ -1351,6 +1357,8 @@ data class DiagStats(val windowMs: Long, val carriers: List<DiagCarrier>, val nr
                 operationMode = text(n, "op"), bandwidthMhz = number(n, "bw"),
                 txAntennas = int(n, "tx"), scsKhz = number(n, "scs"), accessBarring = flag(n, "ab"),
                 srxlev = int(n, "srxlev"), rank = int(n, "rank"), timingAdvance = int(n, "ta"),
+                frequencyOffset = int(n, "fo"),
+                reads = n.optJSONArray("reads")?.takeIf { it.length() == 4 }?.let { NbiotReads(it.optInt(0), it.optInt(1), it.optInt(2), it.optInt(3)) },
                 rsrp = number(n, "rsrp"), rsrq = number(n, "rsrq"), rssi = number(n, "rssi"), snr = number(n, "snr"),
                 rsrpRx = levels(n, "rsrp_rx"), rsrqRx = levels(n, "rsrq_rx"), rssiRx = levels(n, "rssi_rx"), snrRx = levels(n, "snr_rx"),
                 cells = cells, downlink = dl, uplink = ul, dci = dci, rach = rach,

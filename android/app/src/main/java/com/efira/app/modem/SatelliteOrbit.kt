@@ -27,14 +27,45 @@ data class SatelliteOrbit(val x: Double, val y: Double, val z: Double, val vx: D
      */
     val kind: String?
         get() = when {
-            abs(radius - GEOSTATIONARY_M) < GEOSTATIONARY_SPREAD_M && sqrt(vx * vx + vy * vy + vz * vz) < STILL_M_S -> "GEO"
+            abs(radius - GEOSTATIONARY_M) < GEOSTATIONARY_SPREAD_M && speed < STILL_M_S -> "GEO"
             altitude < LEO_MOST_M -> "LEO"
             radius < GEOSTATIONARY_M -> "MEO"
             else -> null
         }
 
-    /** How the satellite stands in the sky of a place: the way there in metres, height above the horizon and compass bearing in degrees. */
-    data class Look(val distance: Double, val elevation: Double, val azimuth: Double)
+    /** How far its orbit is tilted against the equator, degrees: a geostationary one sways that far north and south each day. */
+    val inclination: Double
+        get() {
+            // As seen from the stars, the Earth's turning is part of its speed.
+            val sx = vx - TURNING * y
+            val sy = vy + TURNING * x
+            val hx = y * vz - z * sy
+            val hy = z * sx - x * vz
+            val hz = x * sy - y * sx
+            return Math.toDegrees(atan2(sqrt(hx * hx + hy * hy), hz))
+        }
+
+    /** Over the turning Earth, m/s. */
+    val speed: Double get() = sqrt(vx * vx + vy * vy + vz * vz)
+
+    /** Where the point below it moves, as a compass bearing in degrees. */
+    val course: Double
+        get() {
+            val lat = Math.toRadians(latitude)
+            val lon = Math.toRadians(longitude)
+            val east = -sin(lon) * vx + cos(lon) * vy
+            val north = -sin(lat) * cos(lon) * vx - sin(lat) * sin(lon) * vy + cos(lat) * vz
+            return (Math.toDegrees(atan2(east, north)) + 360) % 360
+        }
+
+    /**
+     * How the satellite stands in the sky of a place: the way there in metres, height above the horizon and compass bearing
+     * in degrees, and how fast the way grows, m/s.
+     */
+    data class Look(val distance: Double, val elevation: Double, val azimuth: Double, val receding: Double) {
+        /** How much higher a carrier of [mhz] arrives for the satellite's motion alone, Hz. */
+        fun dopplerHz(mhz: Double): Double = -receding / LIGHT_M_S * mhz * 1e6
+    }
 
     /** From [place], on the ellipsoid: a phone's own height changes nothing here. */
     fun from(place: LatLon): Look {
@@ -48,10 +79,14 @@ data class SatelliteOrbit(val x: Double, val y: Double, val z: Double, val vx: D
         val north = -sin(lat) * cos(lon) * dx - sin(lat) * sin(lon) * dy + cos(lat) * dz
         val up = cos(lat) * cos(lon) * dx + cos(lat) * sin(lon) * dy + sin(lat) * dz
         val distance = sqrt(dx * dx + dy * dy + dz * dz)
-        return Look(distance, Math.toDegrees(asin(up / distance)), (Math.toDegrees(atan2(east, north)) + 360) % 360)
+        return Look(distance, Math.toDegrees(asin(up / distance)), (Math.toDegrees(atan2(east, north)) + 360) % 360, (dx * vx + dy * vy + dz * vz) / distance)
     }
 
     companion object {
+        const val LIGHT_M_S = 299_792_458.0
+
+        /** The Earth's, radians a second. */
+        private const val TURNING = 7.2921159e-5
         private const val EQUATOR_M = 6_378_137.0
         private const val ECCENTRICITY_2 = 0.00669437999014
         private const val GEOSTATIONARY_M = 42_164_000.0

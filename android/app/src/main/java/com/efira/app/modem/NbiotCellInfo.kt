@@ -28,11 +28,19 @@ data class ServingSatellite(
     val orbit: SatelliteOrbit?,
     /** The delay both ways between the satellite and the network's reference point, ms (nta-Common). */
     val feederMs: Double?,
+    /** How that delay changes, nanoseconds a second (nta-CommonDrift). */
+    val feederDriftNs: Double?,
     /** How much later the phone's uplink is scheduled, ms (k-Offset). */
     val offsetMs: Int?,
     /** How long the phone may use this position, s (ul-SyncValidityDuration). */
     val validS: Int?,
-)
+) {
+    /** The way between the satellite and that point, for a satellite that only passes on its ground station, metres. */
+    val feederM: Double? get() = feederMs?.let { it / 2_000 * SatelliteOrbit.LIGHT_M_S }
+
+    /** How fast that way grows, m/s. */
+    val feederRecedingMs: Double? get() = feederDriftNs?.let { it / 2e9 * SatelliteOrbit.LIGHT_M_S }
+}
 
 /** Tracks [NbiotCellInfo] per SIM slot (0-based) from NB-IoT broadcasts; [on] returns whether a message changed it. */
 class NbiotCellTracker(private val decode: (L3Message) -> AsnNode?) {
@@ -78,7 +86,9 @@ class NbiotCellTracker(private val decode: (L3Message) -> AsnNode?) {
                         listOf("X", "Y", "Z").mapNotNull { told.number("position$it-r17") },
                         listOf("X", "Y", "Z").mapNotNull { told.number("velocityV$it-r17") },
                     ),
-                    feederMs = told.number("nta-Common-r17")?.let { it * NTA_STEP_MS },
+                    // 0 where the point is the satellite itself, and in an anonymous copy of a log.
+                    feederMs = told.number("nta-Common-r17")?.takeIf { it > 0 }?.let { it * NTA_STEP_MS },
+                    feederDriftNs = told.number("nta-CommonDrift-r17")?.takeIf { (told.number("nta-Common-r17") ?: 0) > 0 }?.let { it * NTA_DRIFT_STEP_NS },
                     offsetMs = told.number("k-Offset-r17")?.toInt(),
                     validS = told.counted("ul-SyncValidityDuration-r17"),
                 ),
@@ -100,6 +110,9 @@ class NbiotCellTracker(private val decode: (L3Message) -> AsnNode?) {
 
         /** nta-Common's step: 32.55208 ns. */
         private const val NTA_STEP_MS = 32.55208e-6
+
+        /** nta-CommonDrift's step: 0.2 ns a second. */
+        private const val NTA_DRIFT_STEP_NS = 0.2
 
         /**
          * Of one cell's [messages] (BCCH-DL-SCH-NB, in order), those that tell what the last of them left known: its
