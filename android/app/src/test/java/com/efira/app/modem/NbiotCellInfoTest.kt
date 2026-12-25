@@ -57,6 +57,17 @@ class NbiotCellInfoTest {
         assertNull(tracker.snapshot().getValue(1).satellite)
     }
 
+    /** What a part of a log takes along: of the last cell alone, and each block once. */
+    @Test
+    fun onlyTheLastCellsBlocksTellOfIt() {
+        val other = L3.lteRrcMessage(1, 0, 2, "BCCH-DL-SCH-NB", hex(sib1).also { it[11] = (it[11].toInt() xor 0x20).toByte() }, null, null)
+        val (one, two, three) = listOf(sib1, sib2, sib31).map(::broadcast)
+        val again = broadcast(sib31)
+        assertEquals(listOf(one, two, again), NbiotCellTracker.telling(listOf(one, two, three, again), decoder::decode))
+        assertEquals(listOf(other), NbiotCellTracker.telling(listOf(one, three, other), decoder::decode))
+        assertEquals(emptyList<L3Message>(), NbiotCellTracker.telling(emptyList(), decoder::decode))
+    }
+
     @Test
     fun theSatelliteStandsOverTheEquator() {
         val orbit = SatelliteOrbit.ofStateVectors(listOf(31903141, 5751383, -744950), listOf(-40, 19, -1161))!!

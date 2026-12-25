@@ -305,7 +305,7 @@ object SdmDecode {
     fun nbiotSince(slot: Int, at: Long, state: SdmState): Long? = synchronized(state) {
         var first = stayAt(slot, at, state) ?: return null
         // A cell that changed what it says of itself, as its TAC, is still the same one.
-        for (cell in state.nbiotCells.getValue(slot + 1).asReversed()) if (cell.until == first.at && cell.sib.cellId == first.sib.cellId) first = cell
+        for (cell in state.nbiotCells.getValue(slot + 1).asReversed()) if (cell.until == first.at && cell.sib.cellId == first.sib.cellId && (first.subscriptionId ?: cell.subscriptionId) == cell.subscriptionId) first = cell
         first.at
     }
 
@@ -315,23 +315,27 @@ object SdmDecode {
     // ── NB-IoT ──────────────────────────────────────────────────────────────────────────────────────
 
     /** Notes what an NB-IoT cell's broadcast says of it: the operation mode, then the cell. */
-    private fun heardNbiot(raw: QcLogRaw, channel: String?, pdu: ByteArray, state: SdmState) = synchronized(state) {
-        when (channel) {
-            "BCCH-BCH" -> L3.nbiotOperationMode(pdu)?.let { state.nbiotModes[raw.sim] = it }
-            "BCCH-DL-SCH" -> L3.nbiotSib1(pdu)?.let { sib ->
-                val cells = state.nbiotCells.getOrPut(raw.sim) { ArrayDeque() }
-                val last = cells.lastOrNull()
-                if (last != null) {
-                    // A message read again, or handed over after the SIM left the cell, is no new stay. Old ones handed
-                    // over at once share a time: the last counts.
-                    if (raw.at < last.at || raw.at == last.at && raw.number <= last.number || raw.at < (last.until ?: 0)) return@let
-                    if (last.until == null && last.awayAt == null && last.sib == sib) return@let
-                    if (last.until == null) last.until = last.awayAt ?: raw.at
-                }
-                cells += SdmState.NbiotCell(raw.at, raw.number, sib, state.nbiotModes[raw.sim])
-                if (cells.size > MOST_NBIOT_CELLS) cells.removeFirst()
+    private fun heardNbiot(raw: QcLogRaw, channel: String?, pdu: ByteArray, state: SdmState) {
+        synchronized(state) {
+            if (channel == "BCCH-BCH") L3.nbiotOperationMode(pdu)?.let { state.nbiotModes[raw.sim] = raw.at to it }
+            if (channel != "BCCH-DL-SCH") return
+            val sib = L3.nbiotSib1(pdu)
+            val cells = state.nbiotCells.getOrPut(raw.sim) { ArrayDeque() }
+            val last = cells.lastOrNull()
+            // A message read again, or handed over after the SIM left the cell, is no news. Old ones handed over at once
+            // share a time: the last counts.
+            if (last != null && (raw.at < last.at || raw.at == last.at && raw.number <= last.number || raw.at < (last.until ?: 0))) return
+            val on = last?.takeIf { it.until == null }
+            // Another block of the cell's broadcast: it is still there.
+            if (sib == null && (on == null || raw.at - on.at < CONFIRMED_MS)) return
+            on?.until = on.awayAt ?: raw.at
+            cells += if (sib == null) on!!.again(raw.at, raw.number) else {
+                // The mode is this cell's if its MIB came after the last cell's SIB1.
+                val mode = state.nbiotModes[raw.sim]?.takeIf { (at, _) -> last == null || at > last.at }?.second
+                    ?: on?.takeIf { it.sib.cellId == sib.cellId }?.operationMode
+                SdmState.NbiotCell(raw.at, raw.number, sib, mode)
             }
-            else -> Unit
+            if (cells.size > MOST_NBIOT_CELLS) cells.removeFirst()
         }
     }
 
@@ -343,8 +347,8 @@ object SdmDecode {
     private fun nbiotCell(raw: SdmSimRaw, at: Long, state: SdmState): SimRadio? {
         val heard = synchronized(state) {
             stayAt(raw.slot, at, state)?.takeIf { cell ->
-                // Another SIM in the slot has not heard it.
-                if (cell.subscriptionId == null && raw.known) cell.subscriptionId = raw.subscriptionId
+                // Another SIM in the slot has not heard it; but Android's list may have the last SIM for some seconds yet.
+                if (raw.known && (cell.subscriptionId == null || at - cell.at <= LISTED_MS)) cell.subscriptionId = raw.subscriptionId
                 !raw.known || cell.subscriptionId == raw.subscriptionId
             }
         } ?: raw.items[nbiotHeardKey]?.let { heardNbiot(it, at) } ?: return null
@@ -410,7 +414,7 @@ object SdmDecode {
     }
 
     private fun level(raw: SdmSimRaw, index: Int): Double? {
-        val bytes = raw.items[androidLevelKey]?.bytes ?: return null
+        val bytes = raw.items[androidLevelKey]?.takeIf { it.ageMs <= SILENT_MS }?.bytes ?: return null
         // Trailing zeros may be left out: a missing byte is 0.
         val value = bytes.getOrElse(index) { 0 }.toInt()
         return if (value == NO_LEVEL) null else (if (index == 0) value - RSRP_UP else value).toDouble()
@@ -420,7 +424,7 @@ object SdmDecode {
     private const val RSRP_UP = 100
 
     /**
-     * Ends the NB-IoT cells of SIMs that the readings up to [at] have elsewhere, or no longer, for [FRESH_MS]: a list of
+     * Ends the NB-IoT cells of SIMs that the readings up to [at] have elsewhere, or no longer, for [AWAY_MS]: a list of
      * SIMs may be empty once, and just after the cell was heard a reading may still have the one before it.
      */
     private fun leaveNbiotCells(at: Long, sims: List<SimRadio>, state: SdmState) = synchronized(state) {
@@ -428,10 +432,11 @@ object SdmDecode {
             val last = cells.lastOrNull()?.takeIf { it.until == null && it.at <= at } ?: continue
             val there = sims.firstOrNull { it.slot == sim - 1 }
             // Without any cell it may only be silent.
-            if (there != null && (there.diag?.nbiot != null || there.primary == null)) last.awayAt = null
+            val own = last.subscriptionId == null || last.subscriptionId == there?.subscriptionId
+            if (there != null && (there.diag?.nbiot != null || there.primary == null && own)) last.awayAt = null
             else {
                 val away = last.awayAt ?: at.also { last.awayAt = it }
-                if (at - away >= FRESH_MS) last.until = away
+                if (at - away >= AWAY_MS) last.until = away
             }
         }
     }
@@ -444,6 +449,15 @@ object SdmDecode {
      * receiving was up to 51 s old.
      */
     private const val SILENT_MS = 180_000
+
+    /** A cell heard again this long after is noted anew, as a moment from which on it is known to be there. */
+    private const val CONFIRMED_MS = 30_000
+
+    /** How long Android's list of SIMs may lag behind a change ([com.efira.app.modem.SimSlots]), and some. */
+    private const val LISTED_MS = 8_000
+
+    /** Longer than an old LTE measurement counts ([FRESH_MS]). */
+    private const val AWAY_MS = 6_000
 
     /** The satellite service logs every ten seconds; past three of them its levels are the past's, its channel still holds. */
     private const val METRICS_FRESH_MS = 30_000

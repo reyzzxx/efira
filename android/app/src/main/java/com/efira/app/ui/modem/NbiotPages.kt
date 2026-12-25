@@ -30,6 +30,7 @@ import com.efira.app.modem.Satellite
 import com.efira.app.modem.ServingSatellite
 import com.efira.app.modem.qc.DiagCarrier
 import com.efira.app.modem.qc.DiagNbiot
+import com.efira.app.modem.qc.satelliteBandForEarfcn
 import com.efira.app.ui.settings.Card
 import com.efira.app.ui.settings.Text
 import com.efira.app.ui.settings.hideId
@@ -213,7 +214,7 @@ internal fun NbiotDedicatedPage(
         val satellite = cell?.satellite ?: return@AnimatedVisibility
         Column {
             Spacer(Modifier.height(10.dp))
-            SatelliteCard(satellite, sim.primary?.cell?.band, place)
+            SatelliteCard(satellite, sim.primary?.cell?.run { band ?: arfcn?.let(::satelliteBandForEarfcn) }, place)
         }
     }
 

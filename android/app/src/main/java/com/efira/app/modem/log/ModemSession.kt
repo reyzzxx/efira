@@ -654,6 +654,9 @@ class ModemSession private constructor(
      */
     private fun nbiotBroadcast(slot: Int, at: Long): List<LogRecord> {
         val since = com.efira.app.modem.sec.SdmDecode.nbiotSince(slot, at - 1, stream.shannon) ?: return emptyList()
+        // Not for another SIM in its slot.
+        val before = readings.last(at - 1)?.takeIf { it.at >= since }
+        if (before != null && (readingOf(before) as? Reading.Cells)?.snapshot?.sims?.none { it.slot == slot && it.diag?.nbiot != null } != false) return emptyList()
         val heard = messages[slot].upTo(at - 1)
         val mode = heard.lastOrNull { it.at <= since && it.channel == "BCCH-BCH-NB" }
         val blocks = processor.nbiotTold(heard.filter { it.at >= since && it.channel == "BCCH-DL-SCH-NB" })

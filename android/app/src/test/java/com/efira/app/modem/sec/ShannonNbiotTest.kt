@@ -134,11 +134,11 @@ class ShannonNbiotTest {
         assertEquals("Standalone", sim.diag!!.nbiot!!.operationMode)
         // Off again: the SIM goes, and a later round without a cell doesn't bring the old one back.
         assertNull(reading(round(3_000, known = false)))
-        assertNull(reading(round(7_000, known = false)))
-        assertNull(reading(round(8_000))!!.primary)
+        assertNull(reading(round(9_000, known = false)))
+        assertNull(reading(round(10_000))!!.primary)
         // Nor does its message, decoded again.
         message(sib1)
-        assertNull(reading(round(9_000))!!.primary)
+        assertNull(reading(round(11_000))!!.primary)
         // The moment before, read again from the log, still has it.
         assertEquals(304003L, reading(round(2_500), sdm.copy())!!.primary!!.cellId)
         assertNull(reading(round(900), sdm.copy())!!.primary)
@@ -154,8 +154,50 @@ class ShannonNbiotTest {
     fun anotherSimInTheSlotIsNotOnTheCell() {
         hear(1_000, SIB1)
         assertNotNull(reading(round(2_000))!!.primary)
-        val other = SdmRaw(3_000, 900, listOf(SdmSimRaw(1, 46, "Other", true, round(3_000).sims.single().items)))
-        assertNull(reading(other)!!.primary)
+        fun other(at: Long) = reading(SdmRaw(at, 900, listOf(SdmSimRaw(1, 46, "Other", true, round(at).sims.single().items))))!!
+        assertNull(other(10_000).primary)
+        // Until it hears it itself, at once or once the first one's stay is over.
+        for (at in listOf(11_000L, 30_000L)) {
+            hear(at, SIB1)
+            assertNotNull(other(at + 1_000).primary)
+            assertNull(reading(round(at + 9_000))!!.primary)
+        }
+    }
+
+    /** Android's list of SIMs lags behind: for a round it has the one that was in the slot before. */
+    @Test
+    fun theSimListedLateIsOnTheCell() {
+        hear(1_000, SIB1)
+        reading(SdmRaw(1_500, 900, listOf(SdmSimRaw(1, 46, "Before", true, round(1_500).sims.single().items))))
+        for (at in 2_500L..60_000 step 1_000) assertNotNull(reading(round(at))!!.primary)
+    }
+
+    /** No level at all: the broadcast itself says that the cell is there. */
+    @Test
+    fun aBroadcastHeardAgainKeepsTheCell() {
+        val sib31 = "01010403002000002146c0f9b369657c2577d28829ffd88004dfb77fe1316600238000e8980000"
+        for (minute in 0L until 10) {
+            hear(1_000 + minute * 60_000, if (minute % 2 == 0L) SIB1 else sib31)
+            assertNotNull(reading(round(50_000 + minute * 60_000))!!.primary)
+        }
+        assertEquals(1_000L, SdmDecode.nbiotSince(1, 600_000, sdm))
+        // A moment long past has it too.
+        assertNotNull(reading(round(290_000), sdm.copy())!!.primary)
+        assertNull(reading(round(900_000))!!.primary)
+    }
+
+    /** The next cell without a MIB of its own doesn't have the last one's mode. */
+    @Test
+    fun theModeIsTheCellsOwn() {
+        hear(500, "01010102000500e000c0001a")
+        hear(1_000, SIB1)
+        assertEquals("Standalone", reading(round(2_000))!!.diag!!.nbiot!!.operationMode)
+        hear(3_000, SIB1.replace("1f46", "1f48"))
+        assertEquals("Standalone", reading(round(4_000))!!.diag!!.nbiot!!.operationMode)
+        hear(5_000, OTHER)
+        val next = reading(round(6_000))!!
+        assertEquals(304002L, next.primary!!.cellId)
+        assertNull(next.diag!!.nbiot!!.operationMode)
     }
 
     /** LTE PHY cell info of a cell measured just before the broadcast was read: the reading is of the time before. */
@@ -168,18 +210,18 @@ class ShannonNbiotTest {
         assertEquals(304003L, lte(6_000, 5_300).cellId)
         // One really newer does.
         assertEquals(1300, lte(7_000, 100).arfcn)
-        assertEquals(1300, lte(11_000, 100).arfcn)
-        assertNull(reading(round(12_000))!!.primary)
+        assertEquals(1300, lte(13_000, 100).arfcn)
+        assertNull(reading(round(14_000))!!.primary)
     }
 
     @Test
     fun aMessageHandedOverLateDoesNotOpenTheCellAgain() {
         hear(1_000, SIB1)
-        for (at in listOf(3_000L, 7_000L)) reading(round(at, known = false))
+        for (at in listOf(3_000L, 9_000L)) reading(round(at, known = false))
         hear(2_000, SIB1)
-        assertNull(reading(round(8_000))!!.primary)
-        hear(9_000, SIB1)
-        assertNotNull(reading(round(10_000))!!.primary)
+        assertNull(reading(round(10_000))!!.primary)
+        hear(11_000, SIB1)
+        assertNotNull(reading(round(12_000))!!.primary)
     }
 
     /** Android's list of SIMs may be empty once: the broadcast would not be read again. */
@@ -283,7 +325,7 @@ class ShannonNbiotTest {
         assertNull(reading(withLevel(5_000, SdmDecode.androidLevel(0, -124, -12, Int.MAX_VALUE)))!!.primary!!.sinr)
         // The next round without it, off the cell again.
         assertNull(reading(round(6_000))!!.primary!!.rsrp)
-        for (at in listOf(7_000L, 11_000L)) reading(round(at, known = false))
+        for (at in listOf(7_000L, 13_000L)) reading(round(at, known = false))
         assertNull(SdmDecode.nbiotSince(1, NOW, sdm))
     }
 
@@ -296,6 +338,9 @@ class ShannonNbiotTest {
 
     private companion object {
         const val NOW = 100_000L
+
+        /** [SIB1] of the next cell, 304002. */
+        const val OTHER = "01010203001a00405550c80a621f460094704000ff2e02701b02aca13200000000"
         const val SIB1 = "01010203001a00405550c80a621f460094706000ff2e02701b02aca13200000000"
     }
 }

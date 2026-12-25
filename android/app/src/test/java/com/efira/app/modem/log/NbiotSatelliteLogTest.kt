@@ -103,7 +103,7 @@ class NbiotSatelliteLogTest {
         for (second in 0 until 30) {
             val at = START + second * 1_000L
             if (second == 5) live.addSignals(listOf(rrc(1, at - 500, MIB), rrc(2, at - 400, SIB1)))
-            when (val reading = SdmDecode.reading(SdmRaw(at, 900, listOfNotNull(searching.takeIf { second !in 15..20 })), state)) {
+            when (val reading = SdmDecode.reading(SdmRaw(at, 900, listOfNotNull(searching.takeIf { second !in 15..22 })), state)) {
                 is Reading.Cells -> live.addReading(reading)
                 is Reading.Stopped -> live.addReading(StoppedRecord(at + 5, reading.reason), reading)
             }
@@ -138,6 +138,32 @@ class NbiotSatelliteLogTest {
         assertNull(on.satellite(ON + 1 - 20))
         // After the cell nothing of it is needed.
         assertEquals(emptyList<LogRecord>(), whole.lead(START + 45_000L, START + 50_000L).filterIsInstance<SignalRecord>())
+    }
+
+    /** A part from after another SIM came into the slot has no more of the cell than the whole log. */
+    @Test
+    fun aPartHasNoCellForTheNextSim() {
+        val file = File(dir, "next.mlog")
+        val state = SdmState()
+        val live = ModemSession.live(file, meta, ModemProcessor(decoder), state)
+        for (second in 0 until 40) {
+            val at = START + second * 1_000L
+            if (second == 5) live.addSignals(listOf(rrc(1, at - 500, MIB), rrc(2, at - 400, SIB1)))
+            val sim = SdmSimRaw(1, if (second < 20) 7 else 46, "SIM", true, mapOf(SdmRaw.key(1, 0) to SdmItem(50, byteArrayOf(0x17))))
+            live.addReading(SdmDecode.reading(SdmRaw(at, 900, listOf(sim)), state) as Reading.Cells)
+        }
+        live.close()
+        val whole = ModemSession.load(file, decoder)
+        for ((from, on) in listOf(12 to true, 22 to false)) {
+            val part = File(dir, "next-$from.mlog")
+            LogCut.write(file, part, START + from * 1_000L, START + 35_000, whole.lead(START + from * 1_000L, START + 35_000), diag = false)
+            val cut = ModemSession.load(part, decoder)
+            for (second in from until 35) {
+                assertEquals(second < 20, whole.satellite(second)!!.primary != null && second >= 5)
+                assertEquals(whole.satellite(second)!!.primary?.cellId, cut.satellite(second - from)!!.primary?.cellId)
+            }
+            assertEquals(on, cut.satellite(0)!!.primary != null)
+        }
     }
 
     @Test

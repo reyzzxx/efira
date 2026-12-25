@@ -20,11 +20,17 @@ class NtnMetricsLog(private val read: () -> String? = { RootShell.run(COMMAND, 5
 
     private var nextAt = 0L
 
+    /** The start of the stay it was last asked for. */
+    private var askedFor: Long? = null
+
     /**
      * The last line as of [now] (System.currentTimeMillis) of the NB-IoT cell a SIM is on [since] then; null while on
      * none. Returns at once.
      */
     fun item(since: Long?, now: Long): SdmItem? {
+        // A new stay is asked for at once; and a clock set back must not make it wait.
+        if (since != askedFor || nextAt - now > SELDOM_MS) nextAt = now
+        askedFor = since
         if (since == null) return null
         if (now >= nextAt && !reading) {
             reading = true

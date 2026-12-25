@@ -54,6 +54,12 @@ class NtnMetricsLogTest {
         assertEquals(36, reads)
         for (second in 180 until 780) metrics.item(0, second * 1_000L)
         assertEquals(46, reads)
+        // The next stay's first question doesn't wait for it, nor does one after the clock was set back.
+        metrics.item(null, 781_000)
+        metrics.item(782_000, 782_000)
+        assertEquals(47, reads)
+        metrics.item(782_000, 82_000)
+        assertEquals(48, reads)
     }
 
     @Test

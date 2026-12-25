@@ -58,7 +58,7 @@ class SdmState {
     internal val nbiotCells = HashMap<Int, ArrayDeque<NbiotCell>>()
 
     /** Per SIM (1-based): the operation mode of the last MIB-NB; its SIB1-NB follows. */
-    internal val nbiotModes = HashMap<Int, String>()
+    internal val nbiotModes = HashMap<Int, Pair<Long, String>>()
 
     /** A snapshot: decoding into it leaves this one unchanged. */
     fun copy(): SdmState = synchronized(this) {
@@ -126,6 +126,9 @@ class SdmState {
 
         /** The first of the readings in a row that have the SIM elsewhere or gone: one alone may be a gap. */
         var awayAt: Long? = null
+
+        /** The same stay, heard of again at [at]. */
+        fun again(at: Long, number: Long) = NbiotCell(at, number, sib, operationMode).also { it.subscriptionId = subscriptionId }
 
         fun copy() = NbiotCell(at, number, sib, operationMode, until).also {
             it.subscriptionId = subscriptionId

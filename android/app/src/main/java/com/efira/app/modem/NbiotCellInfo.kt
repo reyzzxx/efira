@@ -106,14 +106,19 @@ class NbiotCellTracker(private val decode: (L3Message) -> AsnNode?) {
          * first and last SIB1 and the last of each other block read here. A satellite's comes anew every few minutes.
          */
         fun telling(messages: List<L3Message>, decode: (L3Message) -> AsnNode?): List<L3Message> {
-            val (ones, others) = messages.partition { it.name == SIB1 }
+            fun cell(message: L3Message) = decode(message)?.find("cellIdentity-r13")?.value
+            // Of one moment there may be another cell's before it: its blocks go with it.
+            val here = messages.lastOrNull { it.name == SIB1 }?.let(::cell)
+            val own = messages.drop(messages.indexOfLast { it.name == SIB1 && cell(it) != here } + 1).dropWhile { it.name != SIB1 }
+            val (ones, others) = own.partition { it.name == SIB1 }
             val missing = mutableSetOf("sib2-r13", "servingSatelliteInfo-r17")
             val blocks = others.asReversed().filter { message ->
                 if (missing.isEmpty()) return@filter false
                 val tree = decode(message) ?: return@filter false
                 missing.removeAll { tree.find(it) != null }
             }
-            return (listOfNotNull(ones.firstOrNull(), ones.lastOrNull()).distinct() + blocks).sortedBy { it.at }
+            val told = listOfNotNull(ones.firstOrNull(), ones.lastOrNull()) + blocks
+            return own.filter { it in told }
         }
     }
 }
