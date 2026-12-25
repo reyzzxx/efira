@@ -11,11 +11,9 @@ import com.efira.app.modem.qc.L3Message
 import com.efira.app.modem.qc.QcLogRaw
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import kotlin.random.Random
@@ -32,7 +30,7 @@ class ShannonNbiotTest {
 
     private fun hex(text: String) = ByteArray(text.length / 2) { text.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
 
-    private fun raw(payload: ByteArray) = QcLogRaw(5, 1_000, 2, SdmRaw.signalCode(0x02, 0x81), payload)
+    private fun raw(payload: ByteArray, at: Long = 1_000) = QcLogRaw(5, at, 2, SdmRaw.signalCode(0x02, 0x81), payload)
 
     private fun message(payload: String) = SdmDecode.log(raw(hex(payload)), sdm) as L3Message
 
@@ -143,6 +141,73 @@ class ShannonNbiotTest {
         assertNull(reading(round(900), sdm.copy())!!.primary)
     }
 
+    private fun hear(at: Long, payload: String) = SdmDecode.log(raw(hex(payload), at), sdm)
+
+    private fun with(raw: SdmRaw, key: Int, item: SdmItem, subscription: Int = 7) = raw.sims.single().let {
+        SdmRaw(raw.at, raw.icd, listOf(SdmSimRaw(it.slot, subscription, it.carrier, it.known, it.items + (key to item))))
+    }
+
+    @Test
+    fun anotherSimInTheSlotIsNotOnTheCell() {
+        hear(1_000, SIB1)
+        assertNotNull(reading(round(2_000))!!.primary)
+        val other = SdmRaw(3_000, 900, listOf(SdmSimRaw(1, 46, "Other", true, round(3_000).sims.single().items)))
+        assertNull(reading(other)!!.primary)
+    }
+
+    /** LTE PHY cell info of a cell measured just before the broadcast was read: the reading is of the time before. */
+    @Test
+    fun anOlderLteCellDoesNotEndIt() {
+        hear(1_000, SIB1)
+        val lte = hex("9d630000" + "00000000" + "14050000" + "6300" + "0000" + "76e4" + "0000" + "61260000" + "58020000" + "00")
+        fun lte(at: Long, age: Int) = reading(with(round(at), SdmRaw.key(2, 2), SdmItem(age, lte)))!!.primary!!
+        assertEquals(1300, lte(1_200, 500).arfcn)
+        assertEquals(304003L, lte(6_000, 5_300).cellId)
+        // One really newer does.
+        assertEquals(1300, lte(7_000, 100).arfcn)
+        assertNull(reading(round(8_000))!!.primary)
+    }
+
+    @Test
+    fun aMessageHandedOverLateDoesNotOpenTheCellAgain() {
+        hear(1_000, SIB1)
+        reading(round(3_000, known = false))
+        hear(2_000, SIB1)
+        assertNull(reading(round(4_000))!!.primary)
+        hear(5_000, SIB1)
+        assertNotNull(reading(round(6_000))!!.primary)
+    }
+
+    @Test
+    fun aNewTrackingAreaIsTheSameStay() {
+        hear(1_000, SIB1)
+        assertEquals(4003, reading(round(2_000))!!.primary!!.tac)
+        hear(3_000, SIB1.replace("1f46", "1f48"))
+        assertEquals(4004, reading(round(4_000))!!.primary!!.tac)
+        assertEquals(4003, reading(round(2_500), sdm.copy())!!.primary!!.tac)
+        assertEquals(1_000L, SdmDecode.nbiotSince(1, NOW, sdm))
+    }
+
+    /** The satellite service fell silent: its levels run out, the channel stays. */
+    @Test
+    fun oldLevelsAreNotShown() {
+        hear(1_000, SIB1)
+        fun told(age: Int) = reading(with(round(200_000), SdmDecode.ntnMetricsKey, SdmItem(age, NtnMetricsLog.item(NtnMetricsLog.Metrics(0, 229_362, -139, -23, -116, -15), 0).bytes)))!!.primary!!
+        assertEquals(listOf(-139.0, -116.0, -15.0), told(12_000).run { listOf(rsrp, rssi, sinr) })
+        assertEquals(listOf(null, null, null), told(119_000).run { listOf(rsrp, rssi, sinr) })
+        assertEquals(229_362, told(119_000).arfcn)
+    }
+
+    /** An MCC digit of 15, and seven networks where six are the most. */
+    @Test
+    fun aGarbledSib1NamesNoCell() {
+        for (garbled in listOf(SIB1.replace("405550c8", "405550f8"), SIB1.replace("405550c8", "40555cc8"))) {
+            assertNotEquals(SIB1, garbled)
+            hear(1_000, garbled)
+            assertNull(reading(round(2_000))!!.primary)
+        }
+    }
+
     /** What Android had of the cell's level: RSRP −137 dBm, RSRQ −20 dB, SNR −1 dB, and −124, −12, 0. */
     @Test
     fun theLevelIsAndroids() {
@@ -151,11 +216,11 @@ class ShannonNbiotTest {
             return SdmRaw(at, 900, listOf(SdmSimRaw(sim.slot, sim.subscriptionId, sim.carrier, sim.known, sim.items + listOfNotNull(level?.let { SdmDecode.androidLevelKey to it }))))
         }
         // Off NB-IoT the item says nothing.
-        assertFalse(SdmDecode.onNbiot(1, sdm))
+        assertNull(SdmDecode.nbiotSince(1, NOW, sdm))
         assertNull(reading(withLevel(900, SdmDecode.androidLevel(0, -90, -10, 20)))!!.primary)
         message("01010203001a00405550c80a621f460094706000ff2e02701b02aca13200000000")
-        assertTrue(SdmDecode.onNbiot(1, sdm))
-        assertFalse(SdmDecode.onNbiot(0, sdm))
+        assertEquals(1_000L, SdmDecode.nbiotSince(1, NOW, sdm))
+        assertNull(SdmDecode.nbiotSince(0, NOW, sdm))
         val low = reading(withLevel(2_000, SdmDecode.androidLevel(300, -137, -20, -1)))!!
         assertEquals(listOf(-137.0, -20.0, -1.0), low.primary!!.run { listOf(rsrp, rsrq, sinr) })
         assertEquals(listOf(-137.0, -20.0, -1.0), low.diag!!.nbiot!!.run { listOf(rsrp, rsrq, snr) })
@@ -170,7 +235,7 @@ class ShannonNbiotTest {
         // The next round without it, off the cell again.
         assertNull(reading(round(6_000))!!.primary!!.rsrp)
         reading(round(7_000, known = false))
-        assertFalse(SdmDecode.onNbiot(1, sdm))
+        assertNull(SdmDecode.nbiotSince(1, NOW, sdm))
     }
 
     @Test
@@ -178,5 +243,10 @@ class ShannonNbiotTest {
         assertNull(SdmDecode.log(raw(byteArrayOf(1)), sdm))
         assertNull(SdmDecode.log(raw(hex("01010102000900e000c0001a")), sdm))
         assertNull(SdmDecode.log(raw(hex("02010102000500e000c0001a")), sdm))
+    }
+
+    private companion object {
+        const val NOW = 100_000L
+        const val SIB1 = "01010203001a00405550c80a621f460094706000ff2e02701b02aca13200000000"
     }
 }

@@ -30,18 +30,30 @@ class NtnMetricsLogTest {
         var reads = 0
         val metrics = NtnMetricsLog({ reads++; log }, { it() })
         val start = 1_798_192_290_000L
-        assertNull(metrics.item(false, start - 1_000))
+        assertNull(metrics.item(null, start - 1_000))
         assertEquals(0, reads)
         // The last stay's line is not this one's.
-        assertNull(metrics.item(true, start))
+        assertNull(metrics.item(start, start))
         log = line("1798192292.072", -130, -3)
-        assertNull(metrics.item(true, start + 1_000))
-        val item = metrics.item(true, start + 5_000)!!
+        assertNull(metrics.item(start, start + 1_000))
+        val item = metrics.item(start, start + 5_000)!!
         assertEquals(2_928, item.ageMs)
         assertEquals(229_362, SdmDecode.Bytes(item.bytes).u32(0))
         assertEquals(2, reads)
-        assertNotNull(metrics.item(true, start + 6_000))
-        assertNull(metrics.item(false, start + 7_000))
-        assertNull(metrics.item(true, start + 8_000))
+        assertNotNull(metrics.item(start, start + 6_000))
+        assertNull(metrics.item(null, start + 7_000))
+        // Straight on another cell: not the last one's channel.
+        assertNull(metrics.item(start + 6_500, start + 8_000))
+    }
+
+    @Test
+    fun anAnswerAfterTheCellWasLeftIsNotTheNextOnes() {
+        val waiting = ArrayDeque<() -> Unit>()
+        val metrics = NtnMetricsLog({ line("1798192292.072", -130, -3) }, { waiting += it })
+        val start = 1_798_192_290_000L
+        assertNull(metrics.item(start, start + 3_000))
+        assertNull(metrics.item(null, start + 4_000))
+        waiting.removeFirst()()
+        assertNull(metrics.item(start + 4_500, start + 5_000))
     }
 }

@@ -120,6 +120,10 @@ object AnonymousLog {
         is RoundRecord -> runCatching { QcDecode.reading(record.raw) }.getOrNull()
         is SdmRoundRecord -> runCatching { SdmDecode.reading(record.raw, shannon) }.getOrNull()
         is CellsRecord -> Reading.Cells(record.snapshot)
+        is StoppedRecord -> {
+            SdmDecode.stopped(record.at, record.reason, shannon)
+            null
+        }
         else -> null
     }.let { (it as? Reading.Cells)?.snapshot }
 
@@ -138,7 +142,10 @@ object AnonymousLog {
 
         fun of(record: LogRecord): LogRecord? = when (record) {
             is RoundRecord, is SdmRoundRecord, is CellsRecord -> reading(record)
-            is StoppedRecord -> StoppedRecord(record.at + shift, record.reason)
+            is StoppedRecord -> {
+                snapshot(record, shannon)
+                StoppedRecord(record.at + shift, record.reason)
+            }
             is NoteRecord -> note(record.text)?.let { NoteRecord(record.at + shift, record.slot, it) }
             // Only script step names: their details name servers and files, and other app lines may name anything.
             is AppRecord -> ModemJournal.SCRIPT_EVENT.matchEntire(record.text)?.let { AppRecord(record.at + shift, record.slot, it.groupValues[1]) }

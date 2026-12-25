@@ -66,6 +66,9 @@ class SatelliteTest {
     fun ntnBandsAreSatellitesWhateverTheNetwork() {
         assertTrue(Satellite.serves(RadioCell(Rat.NR, CellRole.PRIMARY, mcc = "262", mnc = "01", band = 256), null))
         assertTrue(Satellite.serves(lte("262", "01", band = 255), null))
+        // By its channel alone, as a session keeps it.
+        assertTrue(Satellite.serves(lte("262", "01", band = null).copy(arfcn = 229_362), null))
+        assertFalse(Satellite.serves(lte("262", "01", band = null).copy(arfcn = 1300), null))
         assertFalse(Satellite.serves(RadioCell(Rat.NR, CellRole.PRIMARY, mcc = "262", mnc = "01", band = 78), null))
         // A cell with neither network nor band says nothing.
         assertFalse(Satellite.serves(lte(null, null, band = null), null))

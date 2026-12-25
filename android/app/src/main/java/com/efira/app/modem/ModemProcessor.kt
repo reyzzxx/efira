@@ -182,6 +182,9 @@ class ModemProcessor(
         )
     }
 
+    /** Of one NB-IoT cell's broadcasts, in order, those its [NbiotCellInfo] comes from. */
+    fun nbiotTold(messages: List<L3Message>): List<L3Message> = NbiotCellTracker.telling(messages, decoder::decode)
+
     /**
      * What earlier logs told of cells (each under its own key) and of each SIM's bands, for a session starting on a
      * processor already in use: the trackers report changes only, and a cell read again changes nothing. Connection

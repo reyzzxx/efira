@@ -50,6 +50,7 @@ class NbiotSatelliteLogTest {
         for (second in 0 until 60) {
             val at = START + second * 1_000L
             if (second == 10) live.addSignals(listOf(rrc(1, at - 500, MIB), rrc(2, at - 400, SIB1)))
+            if (second == 11) live.addPlace(at, com.efira.app.modem.LatLon(52.5, 13.4))
             if (second == 12) live.addSignals(listOf(rrc(3, at - 500, SIB2), rrc(4, at - 400, SIB31)))
             live.addReading(SdmDecode.reading(round(at), state) as Reading.Cells)
         }
@@ -79,6 +80,9 @@ class NbiotSatelliteLogTest {
         // Android's level is the newer one later on; it has no SINR worth it.
         assertEquals(-137.0, back.satellite(38)!!.primary!!.rsrp!!, 0.0)
         assertEquals(-15.0, back.satellite(38)!!.primary!!.sinr!!, 0.0)
+        // Its channel is in the history from when it was told.
+        assertNull(back.servedAt(1, START + 34_500)!!.arfcn)
+        assertEquals(229_362, back.servedAt(1, START + 38_000)!!.arfcn)
         // One cell all the time: its channel becoming known is no change of cell.
         assertEquals(1, back.allEvents().count { it.slot == 1 && "Cell" in it.title })
         assertNull(back.satellite(ON + 1))
@@ -86,6 +90,54 @@ class NbiotSatelliteLogTest {
         val block = back.view(START + 20_000L).nbiot.getValue(1)
         assertEquals(16, block.nprachRepetitions)
         assertEquals(10.22, block.satellite!!.orbit!!.longitude, 0.01)
+    }
+
+    /** Between the satellite's SIM and the usual one there may be none; the usual one, still searching, is on no cell. */
+    @Test
+    fun aCellEndsWithTheLastSim() {
+        val file = File(dir, "none.mlog")
+        val state = SdmState()
+        val live = ModemSession.live(file, meta, ModemProcessor(decoder), state)
+        val searching = SdmSimRaw(1, 7, "Satellite", true, mapOf(SdmRaw.key(1, 0) to SdmItem(50, byteArrayOf(0x17))))
+        val shown = ArrayList<Long?>()
+        for (second in 0 until 30) {
+            val at = START + second * 1_000L
+            if (second == 5) live.addSignals(listOf(rrc(1, at - 500, MIB), rrc(2, at - 400, SIB1)))
+            when (val reading = SdmDecode.reading(SdmRaw(at, 900, listOfNotNull(searching.takeIf { second !in 15..17 })), state)) {
+                is Reading.Cells -> live.addReading(reading)
+                is Reading.Stopped -> live.addReading(StoppedRecord(at + 5, reading.reason), reading)
+            }
+            if (second == 10 || second == 20) shown += state.nbiotCells[2]?.last()?.until
+        }
+        live.close()
+        assertEquals(listOf(null, START + 15_000), shown)
+        val copy = File(dir, "none-anonymous.mlog")
+        AnonymousLog.make(file, copy, decoder, Random(7))
+        for (log in listOf(file, copy)) {
+            val back = ModemSession.load(log, decoder)
+            assertNotNull(back.satellite(10)!!.primary)
+            assertNull(back.satellite(20)!!.primary)
+        }
+    }
+
+    /** The broadcast is read once: a part from later on takes it along. */
+    @Test
+    fun aPartOfTheLogKeepsTheCell() {
+        val file = File(dir, "whole.mlog")
+        demo(file)
+        val whole = ModemSession.load(file, decoder)
+        fun part(from: Int, to: Int): ModemSession {
+            val part = File(dir, "part-$from.mlog")
+            LogCut.write(file, part, START + from * 1_000L, START + to * 1_000L, whole.lead(START + from * 1_000L, START + to * 1_000L), diag = false)
+            return ModemSession.load(part, decoder)
+        }
+        val on = part(20, 50)
+        assertEquals(304003L, on.satellite(0)!!.primary!!.cellId)
+        assertEquals("Standalone", on.satellite(0)!!.diag!!.nbiot!!.operationMode)
+        assertEquals(whole.view(START + 20_000L).nbiot, on.view(START + 20_000L).nbiot)
+        assertNull(on.satellite(ON + 1 - 20))
+        // After the cell nothing of it is needed.
+        assertEquals(emptyList<LogRecord>(), whole.lead(START + 45_000L, START + 50_000L).filterIsInstance<SignalRecord>())
     }
 
     @Test
@@ -103,8 +155,15 @@ class NbiotSatelliteLogTest {
         assertEquals(-128.0, cell.rsrp!!, 0.0)
         // The same made-up cell in the reading and in the broadcast.
         assertEquals(cell.cellId, session.view(session.firstReadingAt!! + 20_000L).nbiot.getValue(1).cellId)
-        // The satellite's place is out with every other.
-        assertNull(session.view(session.firstReadingAt!! + 20_000L).nbiot.getValue(1).satellite?.orbit)
+        // The places are out, the phone's and the satellite's; what else its broadcast and its service told is not.
+        val before = ModemSession.load(file, decoder).view(START + 38_000)
+        val after = session.view(session.firstReadingAt!! + 38_000L)
+        assertNotNull(before.place)
+        assertNotNull(before.nbiot.getValue(1).satellite!!.orbit)
+        assertNull(after.place)
+        assertNull(after.nbiot.getValue(1).satellite!!.orbit)
+        assertEquals(550, after.nbiot.getValue(1).satellite!!.offsetMs)
+        assertEquals(229_362, session.satellite(38)!!.primary!!.arfcn)
     }
 
     private companion object {

@@ -3,6 +3,7 @@ package com.efira.app.modem
 import com.efira.app.core.Operator
 import com.efira.app.core.TaStep
 import com.efira.app.modem.qc.lteBandForEarfcn
+import com.efira.app.modem.qc.satelliteBandForEarfcn
 import com.efira.app.modem.qc.soleNrBand
 
 /**
@@ -97,7 +98,7 @@ data class RadioCell(
 
     private val channelBand: Int? get() = arfcn?.let {
         when (rat) {
-            Rat.LTE -> lteBandForEarfcn(it)
+            Rat.LTE -> lteBandForEarfcn(it) ?: satelliteBandForEarfcn(it)
             Rat.NR -> soleNrBand(it.toLong())
             else -> null
         }

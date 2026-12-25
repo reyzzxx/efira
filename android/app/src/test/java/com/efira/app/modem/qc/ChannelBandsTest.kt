@@ -19,11 +19,12 @@ class ChannelBandsTest {
         assertEquals(66, lteBandForEarfcn(66786))
         assertEquals(71, lteBandForEarfcn(68661))
         assertEquals(106, lteBandForEarfcn(70700))
-        // For satellites: no band a phone would be locked to.
-        assertEquals(256, lteBandForEarfcn(229_362))
+        // For satellites, apart: locks take what has a band here.
+        assertEquals(256, satelliteBandForEarfcn(229_362))
+        assertEquals(255, satelliteBandForEarfcn(229_075))
         assertEquals(2198.6, lteDownlinkMhz(229_362)!!, 1e-6)
-        assertEquals(255, lteBandForEarfcn(229_075))
-        assertEquals(listOf(256), lteBandsForEarfcn(229_362))
+        assertNull(lteBandForEarfcn(229_362))
+        assertNull(satelliteBandForEarfcn(1300))
         assertFalse(256 in LTE_BANDS)
         // Between band 14 and band 17, and past the last band.
         assertNull(lteBandForEarfcn(5500))

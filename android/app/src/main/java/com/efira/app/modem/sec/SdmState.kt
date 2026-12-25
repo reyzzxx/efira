@@ -121,7 +121,10 @@ class SdmState {
      * ([until]; null while on it): a past moment read again finds the cell of its own time.
      */
     internal class NbiotCell(val at: Long, val sib: com.efira.app.modem.qc.L3.NbiotSib1, val operationMode: String?, var until: Long? = null) {
-        fun copy() = NbiotCell(at, sib, operationMode, until)
+        /** The SIM on it, from the first reading of it. */
+        var subscriptionId: Int? = null
+
+        fun copy() = NbiotCell(at, sib, operationMode, until).also { it.subscriptionId = subscriptionId }
     }
 
     /** A 2G cell without its CID. */

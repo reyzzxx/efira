@@ -1,5 +1,7 @@
 package com.efira.app.modem
 
+import com.efira.app.modem.qc.satelliteBandForEarfcn
+
 /**
  * Whether a SIM is served from a satellite. An operator's direct-to-cell satellites are plain LTE cells on its own band
  * (T-Mobile US: band 25, 5 MHz), nothing in their radio tells them from a tower's, but they broadcast a network code
@@ -89,7 +91,8 @@ object Satellite {
         val mcc = cell.mcc
         val mnc = cell.mnc
         if (mcc != null && mnc != null && mcc + mnc in NETWORKS) return true
-        val band = cell.band ?: return false
+        // A session keeps a cell's channel, not its band.
+        val band = cell.band ?: cell.arfcn?.takeIf { cell.rat == Rat.LTE }?.let(::satelliteBandForEarfcn) ?: return false
         return (cell.rat == Rat.LTE || cell.rat == Rat.NR) && band in NTN_BANDS
     }
 }

@@ -18,30 +18,20 @@ class NtnMetricsLog(private val read: () -> String? = { RootShell.run(COMMAND, 5
     @Volatile
     private var reading = false
 
-    @Volatile
-    private var startedAt = 0L
     private var nextAt = 0L
 
-    /** The last line as of [now] (System.currentTimeMillis) while a SIM is [on] NB-IoT. Returns at once. */
-    fun item(on: Boolean, now: Long): SdmItem? {
-        if (!on) {
-            startedAt = 0
-            found = null
-            return null
-        }
-        if (startedAt == 0L) {
-            startedAt = now
-            nextAt = now
-        }
+    /**
+     * The last line as of [now] (System.currentTimeMillis) of the NB-IoT cell a SIM is on [since] then; null while on
+     * none. Returns at once.
+     */
+    fun item(since: Long?, now: Long): SdmItem? {
+        if (since == null) return null
         if (now >= nextAt && !reading) {
             reading = true
             nextAt = now + EVERY_MS
-            val since = startedAt
             run {
                 try {
-                    val line = latest(read().orEmpty(), since)
-                    // The SIM may have left the cell meanwhile.
-                    if (line != null && since == startedAt) found = line
+                    latest(read().orEmpty(), since)?.let { found = it }
                 } catch (_: Exception) {
                     // The next one asks again.
                 } finally {
@@ -49,7 +39,8 @@ class NtnMetricsLog(private val read: () -> String? = { RootShell.run(COMMAND, 5
                 }
             }
         }
-        return found?.let { item(it, now) }
+        // Never another cell's, also where an answer came after the SIM had left.
+        return found?.takeIf { it.at >= since }?.let { item(it, now) }
     }
 
     companion object {
@@ -65,7 +56,7 @@ class NtnMetricsLog(private val read: () -> String? = { RootShell.run(COMMAND, 5
         /** The newest line of [log] (`-v epoch`) not older than [since], ms; null if none names a channel. */
         internal fun latest(log: String, since: Long): Metrics? = log.lineSequence().mapNotNull { line ->
             val (seconds, millis, json) = LINE.find(line)?.destructured ?: return@mapNotNull null
-            fun field(name: String): Int? = Regex("\"$name\":(-?\\d{1,9})[,}]").find(json)?.groupValues?.get(1)?.toInt()
+            fun field(name: String): Int? = Regex("\"$name\":\\s*(-?\\d{1,9})[,}]").find(json)?.groupValues?.get(1)?.toInt()
             // 0 is what the modem writes for a level it hasn't measured.
             fun level(name: String): Int? = field(name)?.takeIf { it in -200..-1 }
             Metrics(

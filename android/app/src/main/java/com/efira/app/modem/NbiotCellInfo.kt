@@ -95,10 +95,25 @@ class NbiotCellTracker(private val decode: (L3Message) -> AsnNode?) {
     /** A bit string as the tree writes it: '0101'B. */
     private fun bits(text: String): Long? = text.removePrefix("'").removeSuffix("'B").toLongOrNull(2)
 
-    private companion object {
-        const val SIB1 = "System Information Block Type 1-NB"
+    companion object {
+        private const val SIB1 = "System Information Block Type 1-NB"
 
         /** nta-Common's step: 32.55208 ns. */
-        const val NTA_STEP_MS = 32.55208e-6
+        private const val NTA_STEP_MS = 32.55208e-6
+
+        /**
+         * Of one cell's [messages] (BCCH-DL-SCH-NB, in order), those that tell what the last of them left known: its
+         * first and last SIB1 and the last of each other block read here. A satellite's comes anew every few minutes.
+         */
+        fun telling(messages: List<L3Message>, decode: (L3Message) -> AsnNode?): List<L3Message> {
+            val (ones, others) = messages.partition { it.name == SIB1 }
+            val missing = mutableSetOf("sib2-r13", "servingSatelliteInfo-r17")
+            val blocks = others.asReversed().filter { message ->
+                if (missing.isEmpty()) return@filter false
+                val tree = decode(message) ?: return@filter false
+                missing.removeAll { tree.find(it) != null }
+            }
+            return (listOfNotNull(ones.firstOrNull(), ones.lastOrNull()).distinct() + blocks).sortedBy { it.at }
+        }
     }
 }

@@ -943,11 +943,11 @@ object L3 {
     }
 
     /** What an NB-IoT cell says of itself in SIB1-NB ([nbiotSib1]). */
-    class NbiotSib1(val mcc: String, val mnc: String, val tac: Int, val cellId: Long, val band: Int)
+    data class NbiotSib1(val mcc: String, val mnc: String, val tac: Int, val cellId: Long, val band: Int)
 
     /**
      * The cell a SIB1-NB (a BCCH-DL-SCH-Message-NB) names, by its first network; null for another message, one cut
-     * short, or a network without an MCC of its own. Read up to the band, which every release sends at the same place.
+     * short or garbled, or a network without an MCC of its own. Read up to the band, which every release sends at the same place.
      */
     fun nbiotSib1(pdu: ByteArray): NbiotSib1? {
         val bits = Bits(pdu)
@@ -957,13 +957,15 @@ object L3 {
         bits.take(9)
         bits.take(8)
         val networks = bits.take(3) + 1
+        if (networks > 6) return null
         var network: Pair<String, String>? = null
         repeat(networks) { index ->
             bits.flag()
-            val mcc = if (bits.flag()) List(3) { bits.take(4) }.joinToString("") else null
-            val mnc = List(if (bits.flag()) 3 else 2) { bits.take(4) }.joinToString("")
+            val mcc = if (bits.flag()) List(3) { bits.take(4) } else null
+            val mnc = List(if (bits.flag()) 3 else 2) { bits.take(4) }
             bits.flag()
-            if (index == 0) network = mcc?.let { it to mnc }
+            if ((mcc.orEmpty() + mnc).any { it > 9 }) return null
+            if (index == 0) network = mcc?.let { it.joinToString("") to mnc.joinToString("") }
         }
         val tac = bits.take(16)
         val cellId = bits.take(28).toLong()

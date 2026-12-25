@@ -363,7 +363,8 @@ class ModemSession private constructor(
         val stale = cell.cellId != null && if (sameRadio) left != null && left.value == cell.cellId && at - left.at < IDENTITY_SETTLE_MS else (last?.cellId ?: left?.value) == cell.cellId
         if (!stale) leftBehind[slot] = null else if (!sameRadio) leftBehind[slot] = Timed(at, cell.cellId!!)
         val id = cell.cellId.takeUnless { stale }
-        if (sameRadio && last!!.cellId == id && last.tac == cell.tac && last.mcc == cell.mcc && last.mnc == cell.mnc) return
+        val channelTold = cell.arfcn != null && last?.arfcn == null
+        if (sameRadio && !channelTold && last!!.cellId == id && last.tac == cell.tac && last.mcc == cell.mcc && last.mnc == cell.mnc) return
         track.add(Timed(at, RadioCell(cell.rat, cell.role, cell.mcc, cell.mnc, cell.tac, id, cell.pci, cell.arfcn)))
     }
 
@@ -610,14 +611,14 @@ class ModemSession private constructor(
     /**
      * What a part of this log from [from] to [to] needs ahead of its first record ([LogCut]), each at its own time:
      * the last fix if at most [LEAD_PLACE_MS] old; Android's last word on each SIM's data, network, links and IMS voice;
-     * the signalling that named the cells of [from] ([namedBy]); an indoor walk going on at [from] (its plan and pins so
+     * the signalling that named the cells of [from] ([namedBy], [nbiotBroadcast]); an indoor walk going on at [from] (its plan and pins so
      * far) and the plans of the part's own pins.
      */
     fun lead(from: Long, to: Long): List<LogRecord> = synchronized(lock) {
         val out = ArrayList<LogRecord>()
         places.last(from - 1)?.takeIf { from - it.at <= LEAD_PLACE_MS }?.let { out += PlaceRecord(it.at, it.value.lat, it.value.lon) }
         for (track in androidStates.values) track.last(from - 1)?.takeIf { it.at < from }?.let { out += SignalRecord(it) }
-        for (slot in 0 until SLOTS) out += namedBy(slot, from)
+        for (slot in 0 until SLOTS) out += namedBy(slot, from) + nbiotBroadcast(slot, from)
         val steps = indoor.all()
         val before = steps.filter { it.at < from }
         val plans = HashMap<Long, Timed<IndoorStep>>()
@@ -645,6 +646,18 @@ class ModemSession private constructor(
         val command = heard.subList(0, sib1.coerceAtLeast(0)).indexOfLast { message -> message.names(FactKind.HANDOVER) { it.code >= 0 } }
         if (command < 0 || heard[sib1].at - heard[command].at > COMMANDED_MS) return emptyList()
         return listOf(heard[command], heard[sib1]).mapNotNull(com.efira.app.modem.sec.SdmDecode::rawOf).map(::SignalRecord)
+    }
+
+    /**
+     * What the NB-IoT cell the SIM in [slot] was on before [at] had broadcast: the modem's readings name no such cell
+     * ([com.efira.app.modem.sec.SdmDecode]), and it reads each block once.
+     */
+    private fun nbiotBroadcast(slot: Int, at: Long): List<LogRecord> {
+        val since = com.efira.app.modem.sec.SdmDecode.nbiotSince(slot, at - 1, stream.shannon) ?: return emptyList()
+        val heard = messages[slot].upTo(at - 1)
+        val mode = heard.lastOrNull { it.at <= since && it.channel == "BCCH-BCH-NB" }
+        val blocks = processor.nbiotTold(heard.filter { it.at >= since && it.channel == "BCCH-DL-SCH-NB" })
+        return (listOfNotNull(mode) + blocks).mapNotNull(com.efira.app.modem.sec.SdmDecode::rawOf).map(::SignalRecord)
     }
 
     /** Waits for the writing thread to catch up (tests read the file meanwhile). */
@@ -978,7 +991,10 @@ class ModemSession private constructor(
                 is RoundRecord -> ingestReading(record.at, ref, runCatching { QcDecode.reading(record.raw) }.getOrElse { Reading.Stopped(com.efira.app.modem.Blocked.NO_SIM) })
                 is SdmRoundRecord -> ingestReading(record.at, ref, runCatching { com.efira.app.modem.sec.SdmDecode.reading(record.raw, stream.shannon) }.getOrElse { Reading.Stopped(com.efira.app.modem.Blocked.NO_SIM) })
                 is CellsRecord -> ingestReading(record.at, ref, Reading.Cells(record.snapshot, stats = record.stats))
-                is StoppedRecord -> ingestReading(record.at, ref, Reading.Stopped(record.reason))
+                is StoppedRecord -> {
+                    com.efira.app.modem.sec.SdmDecode.stopped(record.at, record.reason, stream.shannon)
+                    ingestReading(record.at, ref, Reading.Stopped(record.reason))
+                }
                 is PlaceRecord -> {
                     places.add(Timed(record.at, LatLon(record.lat, record.lon)))
                     touch(record.at)

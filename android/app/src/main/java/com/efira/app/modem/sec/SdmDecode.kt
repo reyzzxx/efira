@@ -296,6 +296,22 @@ object SdmDecode {
         return Reading.Cells(RadioSnapshot(SourceKind.SHANNON, raw.at, sims), sdm = raw)
     }
 
+    /** A stop at [at] read back: a round without a SIM is logged as one, and ended the NB-IoT cells as it was read. */
+    fun stopped(at: Long, reason: Blocked, state: SdmState) {
+        if (reason == Blocked.NO_SIM) leaveNbiotCells(at, emptyList(), state)
+    }
+
+    /** Since when SIM [slot] (from 0) has been on the NB-IoT cell it was on at [at]; null if on none. */
+    fun nbiotSince(slot: Int, at: Long, state: SdmState): Long? = synchronized(state) {
+        var first = stayAt(slot, at, state) ?: return null
+        // A cell that changed what it says of itself, as its TAC, is still the same one.
+        for (cell in state.nbiotCells.getValue(slot + 1).asReversed()) if (cell.until == first.at && cell.sib.cellId == first.sib.cellId) first = cell
+        first.at
+    }
+
+    private fun stayAt(slot: Int, at: Long, state: SdmState): SdmState.NbiotCell? =
+        state.nbiotCells[slot + 1]?.lastOrNull { it.at <= at && (it.until ?: Long.MAX_VALUE) > at }
+
     // ── NB-IoT ──────────────────────────────────────────────────────────────────────────────────────
 
     /** Notes what an NB-IoT cell's broadcast says of it: the operation mode, then the cell. */
@@ -304,10 +320,10 @@ object SdmDecode {
             "BCCH-BCH" -> L3.nbiotOperationMode(pdu)?.let { state.nbiotModes[raw.sim] = it }
             "BCCH-DL-SCH" -> L3.nbiotSib1(pdu)?.let { sib ->
                 val cells = state.nbiotCells.getOrPut(raw.sim) { ArrayDeque() }
-                // A message read again is no new stay.
-                if ((cells.lastOrNull()?.at ?: Long.MIN_VALUE) >= raw.at) return@let
+                // A message read again, or handed over after the SIM left the cell, is no new stay.
+                if (cells.lastOrNull()?.let { raw.at <= it.at || raw.at < (it.until ?: 0) } == true) return@let
                 val last = cells.lastOrNull()?.takeIf { it.until == null }
-                if (last != null && last.sib.cellId == sib.cellId && last.sib.mcc == sib.mcc && last.sib.mnc == sib.mnc) return@let
+                if (last?.sib == sib) return@let
                 last?.until = raw.at
                 cells += SdmState.NbiotCell(raw.at, sib, state.nbiotModes[raw.sim])
                 if (cells.size > MOST_NBIOT_CELLS) cells.removeFirst()
@@ -322,17 +338,24 @@ object SdmDecode {
      * with its channel, the satellite service's ([NtnMetricsLog]), whichever is newer.
      */
     private fun nbiotCell(raw: SdmSimRaw, at: Long, state: SdmState): SimRadio? {
-        val heard = synchronized(state) { state.nbiotCells[raw.slot + 1]?.lastOrNull { it.at <= at && (it.until ?: Long.MAX_VALUE) > at } } ?: return null
+        val heard = synchronized(state) {
+            stayAt(raw.slot, at, state)?.takeIf { cell ->
+                // Another SIM in the slot has not heard it.
+                if (cell.subscriptionId == null && raw.known) cell.subscriptionId = raw.subscriptionId
+                !raw.known || cell.subscriptionId == raw.subscriptionId
+            }
+        } ?: return null
         val told = raw.items[ntnMetricsKey]
         val metrics = told?.let { Bytes(it.bytes) }
         fun told(at: Int): Double? = metrics?.s16(at)?.takeIf { it != NtnMetricsLog.NONE }?.toDouble()
-        val newer = told != null && told.ageMs <= (raw.items[androidLevelKey]?.ageMs ?: Int.MAX_VALUE)
-        val sinr = told(10)
+        val fresh = told != null && told.ageMs <= METRICS_FRESH_MS
+        val newer = fresh && told!!.ageMs <= (raw.items[androidLevelKey]?.ageMs ?: Int.MAX_VALUE)
+        val sinr = told(10).takeIf { fresh }
         val cell = RadioCell(
             rat = Rat.LTE, role = CellRole.PRIMARY, mcc = heard.sib.mcc, mnc = heard.sib.mnc, tac = heard.sib.tac,
             cellId = heard.sib.cellId, band = heard.sib.band, bandwidthKhz = 200,
             arfcn = metrics?.u32(0),
-            rsrp = told(4).takeIf { newer } ?: level(raw, 0), rsrq = told(6).takeIf { newer } ?: level(raw, 1), rssi = told(8),
+            rsrp = told(4).takeIf { newer } ?: level(raw, 0), rsrq = told(6).takeIf { newer } ?: level(raw, 1), rssi = told(8).takeIf { fresh },
             // Android's hardly moves on a satellite.
             sinr = sinr ?: level(raw, 2), sinrReported = sinr == null,
         )
@@ -344,9 +367,6 @@ object SdmDecode {
             DiagStats(1_000, emptyList(), nbiot = nbiot),
         )
     }
-
-    /** Whether SIM [slot] (from 0) is on an NB-IoT cell now, as far as the signalling told. */
-    fun onNbiot(slot: Int, state: SdmState): Boolean = synchronized(state) { state.nbiotCells[slot + 1]?.lastOrNull()?.let { it.until == null } == true }
 
     /** Key of the round item with what the satellite service logs of the cell ([NtnMetricsLog]); the app's own too. */
     val ntnMetricsKey: Int = SdmRaw.key(0x86, 0x03)
@@ -374,15 +394,23 @@ object SdmDecode {
     private const val NO_LEVEL = 127
     private const val RSRP_UP = 100
 
-    /** Ends the NB-IoT cells of SIMs that a reading at [at] has elsewhere, or no longer. */
+    /**
+     * Ends the NB-IoT cells of SIMs that a reading at [at] has elsewhere, or no longer. For a moment after the cell was
+     * heard, a reading may still have the one before it ([FRESH_MS]).
+     */
     private fun leaveNbiotCells(at: Long, sims: List<SimRadio>, state: SdmState) = synchronized(state) {
         for ((sim, cells) in state.nbiotCells) {
             val last = cells.lastOrNull()?.takeIf { it.until == null && it.at <= at } ?: continue
-            if (sims.none { it.slot == sim - 1 && it.diag?.nbiot != null }) last.until = at
+            val there = sims.firstOrNull { it.slot == sim - 1 }
+            if (there == null || there.diag?.nbiot == null && at - last.at >= FRESH_MS) last.until = at
         }
     }
 
-    private const val MOST_NBIOT_CELLS = 64
+    /** Of a whole log: a past moment read again finds its cell among them. */
+    private const val MOST_NBIOT_CELLS = 1_000
+
+    /** The satellite service logs every ten seconds; past three of them its levels are the past's, its channel still holds. */
+    private const val METRICS_FRESH_MS = 30_000
 
     /**
      * For each SIM slot in a multi-SIM reading, the (EARFCN, PCI) pairs of LTE SCells that another SIM actively uses

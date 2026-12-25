@@ -2077,12 +2077,13 @@ class ModemMonitor(
         // A new place re-emits an old reading; skip it once stale.
         if (System.currentTimeMillis() - state.takenAt > HEARD_MS) return
         val served = state.sims.mapNotNull { it.primary }
+        // A satellite's cell spans countries: where it was first heard says nothing of the place.
+        val onGround = served.filterNot { Satellite.cellIs(it.cell) }
         val taStepM = state.source.taStepM(settings.modemTaStep.value)
         phonePlace.heard(
             served.mapNotNull { it.cell.mcc }.toSet(),
-            // A satellite's cell spans countries: where it was first heard says nothing of the place.
-            served.filterNot { Satellite.cellIs(it.cell) }.mapNotNull { it.cell.run { SpoofGuard.cellKey(mcc, mnc, tac, cellId, wide = rat == Rat.LTE || rat == Rat.NR) } }.toSet(),
-            served.mapNotNull { serving ->
+            onGround.mapNotNull { it.cell.run { SpoofGuard.cellKey(mcc, mnc, tac, cellId, wide = rat == Rat.LTE || rat == Rat.NR) } }.toSet(),
+            onGround.mapNotNull { serving ->
                 // A place worked out from the phone's own fixes is no witness against them.
                 serving.file?.takeIf { it.exact && !it.ambiguous && !it.site.approximate }?.let { Station.of("${it.fileId}:${it.siteIndex}", it.site.lat, it.site.lon, serving.cell, taStepM = taStepM) }
             },
