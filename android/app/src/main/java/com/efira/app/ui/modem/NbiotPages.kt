@@ -215,7 +215,8 @@ internal fun NbiotDedicatedPage(
         }
     }
     AnimatedVisibility(visible = cell?.satellite != null, enter = nbEnter, exit = nbExit) {
-        val satellite = cell?.satellite ?: return@AnimatedVisibility
+        val told = cell?.satellite ?: return@AnimatedVisibility
+        val satellite = history.lastOrNull()?.let { told.asOf(it.at) } ?: told
         Column {
             Spacer(Modifier.height(10.dp))
             SatelliteCard(satellite, sim.primary?.cell?.run { band ?: arfcn?.let(::satelliteBandForEarfcn) }, sim.primary?.cell?.arfcn?.let(::lteDownlinkMhz), place)
@@ -295,12 +296,12 @@ private fun SatelliteCard(satellite: ServingSatellite, band: Int?, mhz: Double?,
                 Facts("Orbit", orbit.kind, "Altitude", nbKilometres(orbit.altitude))
                 Facts("Longitude", nbDegrees(orbit.longitude, "E", "W"), "Latitude", nbDegrees(orbit.latitude, "N", "S"))
                 Facts("Inclination", String.format(Locale.US, "%.2f°", orbit.inclination), "Moving", nbMoving(orbit))
-                Facts("Distance", hideId(look?.distance?.let(::nbKilometres)), "Round Trip", hideId(roundTrip?.let { "${it.roundToInt()} ms" }))
+                Facts("Distance", hideId(look?.distance?.let(::nbWay)), "Round Trip", hideId(roundTrip?.let { "${it.roundToInt()} ms" }))
                 Facts("Elevation", hideId(look?.elevation?.let(::nbWholeDegrees)), "Azimuth", hideId(look?.azimuth?.let(::nbWholeDegrees)))
                 Facts("Doppler", hideId(doppler?.let { "${nbSigned(it.roundToInt())} Hz" }), null, null)
             }
             if (satellite.feederMs != null) {
-                Facts("Ground Station", satellite.feederM?.let(::nbKilometres), "Range Rate", satellite.feederRecedingMs?.let { "${nbSigned(it)} m/s" })
+                Facts("Ground Station", satellite.feederM?.let(::nbWay), "Range Rate", satellite.feederRecedingMs?.let { "${nbSigned(it)} m/s" })
             }
             Facts("K-Offset", satellite.offsetMs?.let { "$it ms" }, "Sync Validity", satellite.validS?.let { "$it s" })
             Spacer(Modifier.height(4.dp))
@@ -310,6 +311,9 @@ private fun SatelliteCard(satellite: ServingSatellite, band: Int?, mhz: Double?,
 
 private fun nbYesNo(value: Boolean): String = if (value) "Yes" else "No"
 private fun nbKilometres(metres: Double): String = String.format(Locale.US, "%,.0f km", metres / 1000).replace(',', ' ')
+
+/** A way that changes as one looks: "38 846.2 km". */
+private fun nbWay(metres: Double): String = String.format(Locale.US, "%,.1f km", metres / 1000).replace(',', ' ')
 private fun nbWholeDegrees(value: Double): String = "${value.roundToInt()}°".replace('-', '−')
 private fun nbSigned(value: Int): String = String.format(Locale.US, "%+d", value).replace('-', '−').replace("+0", "0")
 private fun nbSigned(value: Double): String = String.format(Locale.US, "%+.1f", value).replace('-', '−')

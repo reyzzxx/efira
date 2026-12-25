@@ -3,6 +3,7 @@ package com.efira.app.modem
 import kotlin.math.abs
 import kotlin.math.asin
 import kotlin.math.atan2
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -44,6 +45,40 @@ data class SatelliteOrbit(val x: Double, val y: Double, val z: Double, val vx: D
             val hz = x * sy - y * sx
             return Math.toDegrees(atan2(sqrt(hx * hx + hy * hy), hz))
         }
+
+    /** Where it is [seconds] later, drawn by the Earth's gravity alone. */
+    fun after(seconds: Double): SatelliteOrbit {
+        if (seconds <= 0) return this
+        // Among the stars, where nothing but gravity bends its way; then back onto the Earth, turned meanwhile.
+        var px = x
+        var py = y
+        var pz = z
+        var sx = vx - TURNING * y
+        var sy = vy + TURNING * x
+        var sz = vz
+        val steps = ceil(seconds / STEP_S).toInt()
+        val step = seconds / steps
+        repeat(steps) {
+            px += sx * step / 2
+            py += sy * step / 2
+            pz += sz * step / 2
+            val far = sqrt(px * px + py * py + pz * pz)
+            val pull = -GRAVITY / (far * far * far) * step
+            sx += px * pull
+            sy += py * pull
+            sz += pz * pull
+            px += sx * step / 2
+            py += sy * step / 2
+            pz += sz * step / 2
+        }
+        val turned = TURNING * seconds
+        val ex = cos(turned) * px + sin(turned) * py
+        val ey = -sin(turned) * px + cos(turned) * py
+        return SatelliteOrbit(
+            ex, ey, pz,
+            cos(turned) * sx + sin(turned) * sy + TURNING * ey, -sin(turned) * sx + cos(turned) * sy - TURNING * ex, sz,
+        )
+    }
 
     /** Over the turning Earth, m/s. */
     val speed: Double get() = sqrt(vx * vx + vy * vy + vz * vz)
@@ -87,6 +122,10 @@ data class SatelliteOrbit(val x: Double, val y: Double, val z: Double, val vx: D
 
         /** The Earth's, radians a second. */
         private const val TURNING = 7.2921159e-5
+
+        /** Its pull: the gravitational constant times its mass, m³/s². */
+        private const val GRAVITY = 3.986004418e14
+        private const val STEP_S = 10.0
         private const val EQUATOR_M = 6_378_137.0
         private const val ECCENTRICITY_2 = 0.00669437999014
         private const val GEOSTATIONARY_M = 42_164_000.0

@@ -24,6 +24,8 @@ data class NbiotCellInfo(
 
 /** A cell's satellite, from SIB31-NB. */
 data class ServingSatellite(
+    /** When it was heard, ms: the rest is of that moment. */
+    val at: Long,
     /** Null where the cell gives orbital elements instead of a position, which is not read. */
     val orbit: SatelliteOrbit?,
     /** The delay both ways between the satellite and the network's reference point, ms (nta-Common). */
@@ -35,11 +37,31 @@ data class ServingSatellite(
     /** How long the phone may use this position, s (ul-SyncValidityDuration). */
     val validS: Int?,
 ) {
+    /**
+     * As of [moment]: a modem reads this once for some minutes, and the satellite moves on. For as long as it may be used,
+     * a geostationary one's orbit for an hour: little disturbs it.
+     */
+    fun asOf(moment: Long): ServingSatellite {
+        val passed = (moment - at) / 1_000.0
+        if (passed <= 0) return this
+        val valid = (validS ?: SHORTEST_VALID_S).toDouble()
+        val steady = if (orbit?.kind == "GEO") maxOf(valid, HOUR_S) else valid
+        return copy(
+            orbit = orbit?.after(minOf(passed, steady)),
+            feederMs = feederMs?.let { it + (feederDriftNs ?: 0.0) * minOf(passed, valid) / 1e6 },
+        )
+    }
+
     /** The way between the satellite and that point, for a satellite that only passes on its ground station, metres. */
     val feederM: Double? get() = feederMs?.let { it / 2_000 * SatelliteOrbit.LIGHT_M_S }
 
     /** How fast that way grows, m/s. */
     val feederRecedingMs: Double? get() = feederDriftNs?.let { it / 2e9 * SatelliteOrbit.LIGHT_M_S }
+
+    private companion object {
+        const val SHORTEST_VALID_S = 5
+        const val HOUR_S = 3_600.0
+    }
 }
 
 /** Tracks [NbiotCellInfo] per SIM slot (0-based) from NB-IoT broadcasts; [on] returns whether a message changed it. */
@@ -51,7 +73,7 @@ class NbiotCellTracker(private val decode: (L3Message) -> AsnNode?) {
         val tree = decode(message) ?: return false
         val slot = message.sim - 1
         val before = slots[slot] ?: NbiotCellInfo()
-        val after = if (message.name == SIB1) sib1(tree, before) else blocks(tree, before)
+        val after = if (message.name == SIB1) sib1(tree, before) else blocks(tree, before, message.at)
         if (after == before) return false
         slots[slot] = after
         return true
@@ -70,7 +92,7 @@ class NbiotCellTracker(private val decode: (L3Message) -> AsnNode?) {
         )
     }
 
-    private fun blocks(tree: AsnNode, before: NbiotCellInfo): NbiotCellInfo {
+    private fun blocks(tree: AsnNode, before: NbiotCellInfo, at: Long): NbiotCellInfo {
         var out = before
         tree.find("sib2-r13")?.let { sib2 ->
             out = out.copy(
@@ -82,6 +104,7 @@ class NbiotCellTracker(private val decode: (L3Message) -> AsnNode?) {
         tree.find("servingSatelliteInfo-r17")?.let { told ->
             out = out.copy(
                 satellite = ServingSatellite(
+                    at = at,
                     orbit = SatelliteOrbit.ofStateVectors(
                         listOf("X", "Y", "Z").mapNotNull { told.number("position$it-r17") },
                         listOf("X", "Y", "Z").mapNotNull { told.number("velocityV$it-r17") },

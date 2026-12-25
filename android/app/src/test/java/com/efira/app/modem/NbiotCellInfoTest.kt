@@ -5,6 +5,7 @@ import com.efira.app.modem.qc.L3
 import com.efira.app.modem.qc.L3Message
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -109,6 +110,37 @@ class NbiotCellInfoTest {
         val later = at.copy(x = at.x + at.vx, y = at.y + at.vy, z = at.z + at.vz)
         val place = LatLon(51.0, 10.0)
         assertEquals(later.from(place).distance - at.from(place).distance, at.from(place).receding, 0.01)
+    }
+
+    /** What one broadcast says, carried on for 79 minutes (by the network's clock), is what the next one said. */
+    @Test
+    fun itGoesOnAsTheNextBroadcastSays() {
+        val then = SatelliteOrbit.ofStateVectors(listOf(31904330, 5750394, -727921), listOf(-39, 16, -1188))!!.after(4_756.3)
+        val told = SatelliteOrbit.ofStateVectors(listOf(31895972, 5756739, -940132), listOf(-33, 40, -726))!!
+        assertEquals(told.x, then.x, 2_000.0)
+        assertEquals(told.y, then.y, 2_000.0)
+        assertEquals(told.z, then.z, 2_000.0)
+        assertEquals(told.vz, then.vz, 0.2)
+        // A day later it is where it was.
+        val day = told.after(86_164.1)
+        assertEquals(told.latitude, day.latitude, 0.05)
+        assertEquals(told.longitude, day.longitude, 0.1)
+    }
+
+    @Test
+    fun theSatelliteMovesOnBetweenTwoBroadcasts() {
+        val tracker = NbiotCellTracker(decoder::decode)
+        for (block in listOf(sib1, sib31)) tracker.on(broadcast(block))
+        val told = tracker.snapshot().getValue(1).satellite!!
+        assertEquals(told, told.asOf(told.at))
+        assertEquals(told, told.asOf(told.at - 5_000))
+        val later = told.asOf(told.at + 120_000)
+        assertEquals(told.orbit!!.z + 120 * told.orbit!!.vz, later.orbit!!.z, 1_000.0)
+        assertEquals(told.feederM!! + 120 * told.feederRecedingMs!!, later.feederM!!, 1.0)
+        // The ground station's delay is told for four minutes, the orbit is good for longer; and neither for ever.
+        assertEquals(told.asOf(told.at + 240_000).feederMs, told.asOf(told.at + 900_000).feederMs)
+        assertNotEquals(told.asOf(told.at + 240_000).orbit, told.asOf(told.at + 900_000).orbit)
+        assertEquals(told.asOf(told.at + 3_600_000), told.asOf(told.at + 90_000_000))
     }
 
     @Test
