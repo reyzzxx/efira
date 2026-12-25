@@ -184,6 +184,7 @@ import com.efira.app.modem.Azimuth
 import com.efira.app.modem.ResolvedCell
 import com.efira.app.modem.ResolvedSim
 import com.efira.app.modem.Sample
+import com.efira.app.modem.SatelliteDemo
 import com.efira.app.modem.SourceKind
 import com.efira.app.modem.nrArfcnMhz
 import com.efira.app.modem.nrGscn
@@ -352,6 +353,7 @@ private fun ModemPage(
     val pagesShown = remember { booleanArrayOf(false) }
     var options by remember { mutableStateOf(false) }
     var engineering by remember { mutableStateOf(false) }
+    var satelliteDemo by remember { mutableStateOf(false) }
     var more by remember { mutableStateOf(false) }
     // Registered first, so later back handlers (speed test, sheets) take precedence.
     val recording by services.modem.recording.collectAsStateWithLifecycle()
@@ -851,6 +853,7 @@ private fun ModemPage(
                         // Also above the notice cards, so they move as the panel comes and goes.
                         // CoversFade
                         Column(Modifier.fillMaxWidth().weight(1f).graphicsLayer { alpha = columns.fade.value }.coversFade { columns.fade.value }.then(simFade.content).staleLook { staleness.value }.roomAbove { if (columns.panelBeside) 0 else head.panelHeight }.emptyTap(pageTap)) {
+                            if (liveState.source == SourceKind.SHANNON) SatelliteDemoBar(services.modem.satelliteDemo)
                             when {
                                 state.blocked == Blocked.PERMISSION -> Notice {
                                     CardMessage(stringResource(R.string.modem_permission_title), stringResource(R.string.modem_permission_text))
@@ -1519,6 +1522,10 @@ private fun ModemPage(
                         more = false
                         engineering = true
                     }
+                    if (SatelliteDemo.offered) MenuRow(R.drawable.ic_satellite, stringResource(R.string.sat_demo_title)) {
+                        more = false
+                        satelliteDemo = true
+                    }
                 }
                 MenuLine()
                 MenuRow(R.drawable.ic_power_off, stringResource(R.string.modem_exit), tint = colors.destructive) {
@@ -1596,6 +1603,13 @@ private fun ModemPage(
     LeaveSheet(leaving) { leaving = false }
 
     EngineeringSheet(engineering && liveState.source == SourceKind.SHANNON, { engineering = false }, services.modem)
+    if (satelliteDemo) SatelliteDemoDialog(
+        onStart = {
+            satelliteDemo = false
+            services.modem.satelliteDemo.start()
+        },
+        onDismiss = { satelliteDemo = false },
+    )
     LogsSheet(logs, { logs = false }, services)
     // Only after the access page (or if it never showed).
     LogsHomeNotice(!accessPage, services)

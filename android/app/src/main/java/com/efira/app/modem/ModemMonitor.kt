@@ -1953,6 +1953,9 @@ class ModemMonitor(
     /** True while the modem service reads and logs in the background. */
     val recording: StateFlow<Boolean> get() = servingState
 
+    /** The satellite modem's demo mode, run by the app. */
+    val satelliteDemo by lazy { SatelliteDemo(context, scope) { state.value.sims.any { sim -> sim.primary?.let { !Satellite.cellIs(it.cell) } == true } } }
+
     /**
      * A fresh app start, not a return under the running service: a new log begins (the process can outlive the app).
      */
