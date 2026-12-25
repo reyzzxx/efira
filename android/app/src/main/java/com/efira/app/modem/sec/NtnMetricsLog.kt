@@ -28,7 +28,8 @@ class NtnMetricsLog(private val read: () -> String? = { RootShell.run(COMMAND, 5
         if (since == null) return null
         if (now >= nextAt && !reading) {
             reading = true
-            nextAt = now + EVERY_MS
+            // A service that has been silent for minutes is asked only now and then.
+            nextAt = now + if (now - maxOf(since, found?.at ?: 0) < SILENT_MS) EVERY_MS else SELDOM_MS
             run {
                 try {
                     latest(read().orEmpty(), since)?.let { found = it }
@@ -47,6 +48,8 @@ class NtnMetricsLog(private val read: () -> String? = { RootShell.run(COMMAND, 5
         /** The last 30 s alone: searching a whole buffer of 16 MB took a Pixel 9 seven seconds. */
         private const val COMMAND = "logcat -b main -t \"\$((\$(date +%s) - 30)).000\" -v epoch -s SconeSatelliteMetricsConverter:I | grep -F Modem-NTN-Metrics | tail -n 3"
         private const val EVERY_MS = 5_000L
+        private const val SELDOM_MS = 60_000L
+        private const val SILENT_MS = 180_000L
 
         /** Absent from a line. */
         internal const val NONE = Short.MAX_VALUE.toInt()

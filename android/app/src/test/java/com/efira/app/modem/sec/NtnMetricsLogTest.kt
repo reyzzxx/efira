@@ -47,6 +47,16 @@ class NtnMetricsLogTest {
     }
 
     @Test
+    fun aSilentServiceIsAskedSeldom() {
+        var reads = 0
+        val metrics = NtnMetricsLog({ reads++; "" }, { it() })
+        for (second in 0 until 180) metrics.item(0, second * 1_000L)
+        assertEquals(36, reads)
+        for (second in 180 until 780) metrics.item(0, second * 1_000L)
+        assertEquals(46, reads)
+    }
+
+    @Test
     fun anAnswerAfterTheCellWasLeftIsNotTheNextOnes() {
         val waiting = ArrayDeque<() -> Unit>()
         val metrics = NtnMetricsLog({ line("1798192292.072", -130, -3) }, { waiting += it })

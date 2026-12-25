@@ -103,11 +103,11 @@ class NbiotSatelliteLogTest {
         for (second in 0 until 30) {
             val at = START + second * 1_000L
             if (second == 5) live.addSignals(listOf(rrc(1, at - 500, MIB), rrc(2, at - 400, SIB1)))
-            when (val reading = SdmDecode.reading(SdmRaw(at, 900, listOfNotNull(searching.takeIf { second !in 15..17 })), state)) {
+            when (val reading = SdmDecode.reading(SdmRaw(at, 900, listOfNotNull(searching.takeIf { second !in 15..20 })), state)) {
                 is Reading.Cells -> live.addReading(reading)
                 is Reading.Stopped -> live.addReading(StoppedRecord(at + 5, reading.reason), reading)
             }
-            if (second == 10 || second == 20) shown += state.nbiotCells[2]?.last()?.until
+            if (second == 10 || second == 25) shown += state.nbiotCells[2]?.last()?.until
         }
         live.close()
         assertEquals(listOf(null, START + 15_000), shown)
@@ -116,7 +116,7 @@ class NbiotSatelliteLogTest {
         for (log in listOf(file, copy)) {
             val back = ModemSession.load(log, decoder)
             assertNotNull(back.satellite(10)!!.primary)
-            assertNull(back.satellite(20)!!.primary)
+            assertNull(back.satellite(25)!!.primary)
         }
     }
 

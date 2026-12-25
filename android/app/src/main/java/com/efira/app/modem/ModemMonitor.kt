@@ -2081,7 +2081,7 @@ class ModemMonitor(
         val onGround = served.filterNot { Satellite.cellIs(it.cell) }
         val taStepM = state.source.taStepM(settings.modemTaStep.value)
         phonePlace.heard(
-            served.mapNotNull { it.cell.mcc }.toSet(),
+            onGround.mapNotNull { it.cell.mcc }.toSet(),
             onGround.mapNotNull { it.cell.run { SpoofGuard.cellKey(mcc, mnc, tac, cellId, wide = rat == Rat.LTE || rat == Rat.NR) } }.toSet(),
             onGround.mapNotNull { serving ->
                 // A place worked out from the phone's own fixes is no witness against them.

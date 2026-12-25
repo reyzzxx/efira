@@ -197,6 +197,7 @@ class ModemProcessor(
             emptyList(), emptyList(), rach = null, sessions = null, prefixes = broadcast.uplinkPrefixes().told(), carriers = siteCarriers.carriers().told(),
             bands = capabilities.snapshot().told(), vendors = vendors.snapshot().told(),
             frames = frames.snapshot().mapValues { (_, frame) -> frame.withoutDedicated().copy(upperLayer = null) }.told(),
+            nbiot = nbiot.snapshot().told(),
         )
     }
 

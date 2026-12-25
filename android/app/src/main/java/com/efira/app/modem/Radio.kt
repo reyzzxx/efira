@@ -94,7 +94,7 @@ data class RadioCell(
      * channel later: that is the same cell.
      */
     fun sameRadio(other: RadioCell): Boolean = rat == other.rat && pci == other.pci &&
-        (arfcn == other.arfcn || pci == null && (arfcn == null || other.arfcn == null) && cellId != null && cellId == other.cellId)
+        (arfcn == other.arfcn || rat == Rat.LTE && pci == null && (arfcn == null || other.arfcn == null) && cellId != null && cellId == other.cellId)
 
     private val channelBand: Int? get() = arfcn?.let {
         when (rat) {

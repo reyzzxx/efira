@@ -320,12 +320,15 @@ object SdmDecode {
             "BCCH-BCH" -> L3.nbiotOperationMode(pdu)?.let { state.nbiotModes[raw.sim] = it }
             "BCCH-DL-SCH" -> L3.nbiotSib1(pdu)?.let { sib ->
                 val cells = state.nbiotCells.getOrPut(raw.sim) { ArrayDeque() }
-                // A message read again, or handed over after the SIM left the cell, is no new stay.
-                if (cells.lastOrNull()?.let { raw.at <= it.at || raw.at < (it.until ?: 0) } == true) return@let
-                val last = cells.lastOrNull()?.takeIf { it.until == null }
-                if (last?.sib == sib) return@let
-                last?.until = raw.at
-                cells += SdmState.NbiotCell(raw.at, sib, state.nbiotModes[raw.sim])
+                val last = cells.lastOrNull()
+                if (last != null) {
+                    // A message read again, or handed over after the SIM left the cell, is no new stay. Old ones handed
+                    // over at once share a time: the last counts.
+                    if (raw.at < last.at || raw.at == last.at && raw.number <= last.number || raw.at < (last.until ?: 0)) return@let
+                    if (last.until == null && last.awayAt == null && last.sib == sib) return@let
+                    if (last.until == null) last.until = last.awayAt ?: raw.at
+                }
+                cells += SdmState.NbiotCell(raw.at, raw.number, sib, state.nbiotModes[raw.sim])
                 if (cells.size > MOST_NBIOT_CELLS) cells.removeFirst()
             }
             else -> Unit
@@ -344,13 +347,16 @@ object SdmDecode {
                 if (cell.subscriptionId == null && raw.known) cell.subscriptionId = raw.subscriptionId
                 !raw.known || cell.subscriptionId == raw.subscriptionId
             }
-        } ?: return null
+        } ?: raw.items[nbiotHeardKey]?.let { heardNbiot(it, at) } ?: return null
         val told = raw.items[ntnMetricsKey]
+        // Nobody says that the signal is lost: nothing tells of the cell any more.
+        if (at - maxOf(heard.at, at - (told?.ageMs ?: Int.MAX_VALUE), at - (raw.items[androidLevelKey]?.ageMs ?: Int.MAX_VALUE)) > SILENT_MS) return null
         val metrics = told?.let { Bytes(it.bytes) }
         fun told(at: Int): Double? = metrics?.s16(at)?.takeIf { it != NtnMetricsLog.NONE }?.toDouble()
         val fresh = told != null && told.ageMs <= METRICS_FRESH_MS
         val newer = fresh && told!!.ageMs <= (raw.items[androidLevelKey]?.ageMs ?: Int.MAX_VALUE)
-        val sinr = told(10).takeIf { fresh }
+        // 0 where nothing is measured, as the RSRP is then.
+        val sinr = told(10).takeIf { fresh && told(4) != null }
         val cell = RadioCell(
             rat = Rat.LTE, role = CellRole.PRIMARY, mcc = heard.sib.mcc, mnc = heard.sib.mnc, tac = heard.sib.tac,
             cellId = heard.sib.cellId, band = heard.sib.band, bandwidthKhz = 200,
@@ -367,6 +373,25 @@ object SdmDecode {
             DiagStats(1_000, emptyList(), nbiot = nbiot),
         )
     }
+
+    /**
+     * The item for [nbiotHeardKey]: the cell the SIM [subscription] in [slot] (from 0) is on at [now]. A log begun in the middle of a stay has
+     * no broadcast of it.
+     */
+    fun nbiotHeard(slot: Int, subscription: Int, now: Long, state: SdmState): SdmItem? = synchronized(state) {
+        val cell = stayAt(slot, now, state)?.takeIf { it.subscriptionId == subscription } ?: return null
+        val text = cell.sib.run { listOf(mcc, mnc, tac, cellId, band, cell.operationMode.orEmpty()) }.joinToString(",")
+        SdmItem((now - cell.at).coerceIn(0, Int.MAX_VALUE.toLong()).toInt(), text.toByteArray())
+    }
+
+    private fun heardNbiot(item: SdmItem, at: Long): SdmState.NbiotCell? = runCatching {
+        val told = String(item.bytes).split(",")
+        val sib = L3.NbiotSib1(told[0], told[1], told[2].toInt(), told[3].toLong(), told[4].toInt())
+        SdmState.NbiotCell(at - item.ageMs, 0, sib, told[5].ifEmpty { null })
+    }.getOrNull()
+
+    /** Key of the round item with the NB-IoT cell heard before ([nbiotHeard]), as [umtsHeardKey] has the 3G one; the app's own. */
+    val nbiotHeardKey: Int = SdmRaw.key(0x86, 0x04)
 
     /** Key of the round item with what the satellite service logs of the cell ([NtnMetricsLog]); the app's own too. */
     val ntnMetricsKey: Int = SdmRaw.key(0x86, 0x03)
@@ -395,19 +420,30 @@ object SdmDecode {
     private const val RSRP_UP = 100
 
     /**
-     * Ends the NB-IoT cells of SIMs that a reading at [at] has elsewhere, or no longer. For a moment after the cell was
-     * heard, a reading may still have the one before it ([FRESH_MS]).
+     * Ends the NB-IoT cells of SIMs that the readings up to [at] have elsewhere, or no longer, for [FRESH_MS]: a list of
+     * SIMs may be empty once, and just after the cell was heard a reading may still have the one before it.
      */
     private fun leaveNbiotCells(at: Long, sims: List<SimRadio>, state: SdmState) = synchronized(state) {
         for ((sim, cells) in state.nbiotCells) {
             val last = cells.lastOrNull()?.takeIf { it.until == null && it.at <= at } ?: continue
             val there = sims.firstOrNull { it.slot == sim - 1 }
-            if (there == null || there.diag?.nbiot == null && at - last.at >= FRESH_MS) last.until = at
+            // Without any cell it may only be silent.
+            if (there != null && (there.diag?.nbiot != null || there.primary == null)) last.awayAt = null
+            else {
+                val away = last.awayAt ?: at.also { last.awayAt = it }
+                if (at - away >= FRESH_MS) last.until = away
+            }
         }
     }
 
     /** Of a whole log: a past moment read again finds its cell among them. */
     private const val MOST_NBIOT_CELLS = 1_000
+
+    /**
+     * A cell is shown this long after the last word of it. Android passes on a level that changed: one a Pixel 9 was
+     * receiving was up to 51 s old.
+     */
+    private const val SILENT_MS = 180_000
 
     /** The satellite service logs every ten seconds; past three of them its levels are the past's, its channel still holds. */
     private const val METRICS_FRESH_MS = 30_000

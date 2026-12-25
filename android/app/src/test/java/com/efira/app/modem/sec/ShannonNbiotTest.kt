@@ -98,6 +98,8 @@ class ShannonNbiotTest {
 
         val sib31 = masked("01010403002000002146c0f9b369657c2577d28829ffd88004dfb77fe1316600238000e8980000")
         assertEquals("550", sib31.value("k-Offset-r17"))
+        // The delay to the ground station follows the satellite through the day: it would tell the time.
+        assertEquals("0", sib31.value("nta-Common-r17"))
         for ((axis, place) in listOf("X" to "31903141", "Y" to "5751383", "Z" to "-744950")) assertNotEquals(place, sib31.value("position$axis-r17"))
     }
 
@@ -132,10 +134,11 @@ class ShannonNbiotTest {
         assertEquals("Standalone", sim.diag!!.nbiot!!.operationMode)
         // Off again: the SIM goes, and a later round without a cell doesn't bring the old one back.
         assertNull(reading(round(3_000, known = false)))
-        assertNull(reading(round(4_000))!!.primary)
+        assertNull(reading(round(7_000, known = false)))
+        assertNull(reading(round(8_000))!!.primary)
         // Nor does its message, decoded again.
         message(sib1)
-        assertNull(reading(round(5_000))!!.primary)
+        assertNull(reading(round(9_000))!!.primary)
         // The moment before, read again from the log, still has it.
         assertEquals(304003L, reading(round(2_500), sdm.copy())!!.primary!!.cellId)
         assertNull(reading(round(900), sdm.copy())!!.primary)
@@ -165,17 +168,60 @@ class ShannonNbiotTest {
         assertEquals(304003L, lte(6_000, 5_300).cellId)
         // One really newer does.
         assertEquals(1300, lte(7_000, 100).arfcn)
-        assertNull(reading(round(8_000))!!.primary)
+        assertEquals(1300, lte(11_000, 100).arfcn)
+        assertNull(reading(round(12_000))!!.primary)
     }
 
     @Test
     fun aMessageHandedOverLateDoesNotOpenTheCellAgain() {
         hear(1_000, SIB1)
-        reading(round(3_000, known = false))
+        for (at in listOf(3_000L, 7_000L)) reading(round(at, known = false))
         hear(2_000, SIB1)
-        assertNull(reading(round(4_000))!!.primary)
-        hear(5_000, SIB1)
-        assertNotNull(reading(round(6_000))!!.primary)
+        assertNull(reading(round(8_000))!!.primary)
+        hear(9_000, SIB1)
+        assertNotNull(reading(round(10_000))!!.primary)
+    }
+
+    /** Android's list of SIMs may be empty once: the broadcast would not be read again. */
+    @Test
+    fun oneGapDoesNotEndIt() {
+        hear(1_000, SIB1)
+        assertNotNull(reading(round(2_000))!!.primary)
+        assertNull(reading(round(3_000, known = false)))
+        assertNotNull(reading(round(4_000))!!.primary)
+    }
+
+    /** Airplane mode, or no signal: the SIM stays listed, and nothing says that the cell is gone. */
+    @Test
+    fun aCellNothingTellsOfAnyMoreIsNotShown() {
+        hear(1_000, SIB1)
+        fun shown(at: Long, levelAge: Int?) = reading(if (levelAge == null) round(at) else with(round(at), SdmDecode.androidLevelKey, SdmDecode.androidLevel(levelAge, -130, -14, 0)!!))!!.primary != null
+        assertEquals(true, shown(100_000, null))
+        assertEquals(true, shown(600_000, 51_000))
+        assertEquals(false, shown(900_000, 200_000))
+        assertEquals(false, shown(86_400_000, null))
+        // The signal is back: the same cell, its broadcast not read again.
+        assertEquals(true, shown(86_500_000, 300))
+    }
+
+    /** Old messages handed over at once have one time: the newest names the cell. */
+    @Test
+    fun ofMessagesOfOneMomentTheLastCounts() {
+        for ((number, sib) in listOf(1L to SIB1, 2L to SIB1.replace("1f46", "1f48"), 1L to SIB1)) SdmDecode.log(QcLogRaw(number, 1_000, 2, SdmRaw.signalCode(0x02, 0x81), hex(sib)), sdm)
+        assertEquals(4004, reading(round(2_000))!!.primary!!.tac)
+    }
+
+    /** A log begun later has the cell in its rounds. */
+    @Test
+    fun aRoundTellsOfACellHeardBefore() {
+        hear(500, "01010102000500e000c0001a")
+        hear(1_000, SIB1)
+        reading(round(2_000))
+        assertNull(SdmDecode.nbiotHeard(1, 46, 3_000, sdm))
+        val sim = reading(with(round(3_000), SdmDecode.nbiotHeardKey, SdmDecode.nbiotHeard(1, 7, 3_000, sdm)!!), SdmState())!!
+        val cell = sim.primary!!
+        assertEquals(listOf("901", "98", 4003, 304003L, 256), cell.run { listOf(mcc, mnc, tac, cellId, band) })
+        assertEquals("Standalone", sim.diag!!.nbiot!!.operationMode)
     }
 
     @Test
@@ -196,6 +242,9 @@ class ShannonNbiotTest {
         assertEquals(listOf(-139.0, -116.0, -15.0), told(12_000).run { listOf(rsrp, rssi, sinr) })
         assertEquals(listOf(null, null, null), told(119_000).run { listOf(rsrp, rssi, sinr) })
         assertEquals(229_362, told(119_000).arfcn)
+        // Nothing measured yet: the zeros are no levels, the SINR's neither.
+        val unmeasured = NtnMetricsLog.item(NtnMetricsLog.Metrics(0, 229_362, null, null, null, 0), 0)
+        assertNull(reading(with(round(200_000), SdmDecode.ntnMetricsKey, unmeasured))!!.primary!!.sinr)
     }
 
     /** An MCC digit of 15, and seven networks where six are the most. */
@@ -234,7 +283,7 @@ class ShannonNbiotTest {
         assertNull(reading(withLevel(5_000, SdmDecode.androidLevel(0, -124, -12, Int.MAX_VALUE)))!!.primary!!.sinr)
         // The next round without it, off the cell again.
         assertNull(reading(round(6_000))!!.primary!!.rsrp)
-        reading(round(7_000, known = false))
+        for (at in listOf(7_000L, 11_000L)) reading(round(at, known = false))
         assertNull(SdmDecode.nbiotSince(1, NOW, sdm))
     }
 

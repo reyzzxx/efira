@@ -181,6 +181,7 @@ class ShannonSource(
                 // Not the last cell's level.
                 androidLevel(card.subscriptionId)?.takeIf { now - it.ageMs >= since }?.let { items = items + (SdmDecode.androidLevelKey to it) }
                 metrics?.let { items = items + (SdmDecode.ntnMetricsKey to it) }
+                SdmDecode.nbiotHeard(slot, card.subscriptionId, now, decoding)?.let { items = items + (SdmDecode.nbiotHeardKey to it) }
             }
             sims += SdmSimRaw(slot, card?.subscriptionId ?: (slot + 1), card?.carrier.orEmpty(), card != null, items)
         }
