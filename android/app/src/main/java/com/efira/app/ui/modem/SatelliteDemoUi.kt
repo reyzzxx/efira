@@ -89,7 +89,9 @@ internal fun SatelliteDemoBar(demo: SatelliteDemo) {
                 )
                 when (current) {
                     SatelliteDemo.State.Starting, is SatelliteDemo.State.On -> AppButton(stringResource(R.string.sat_demo_stop), { demo.stop() }, height = 36.dp)
-                    is SatelliteDemo.State.Failed -> AppButton(stringResource(R.string.sat_demo_dismiss), { demo.dismiss() }, kind = ButtonKind.OUTLINE, height = 36.dp)
+                    is SatelliteDemo.State.Failed ->
+                        if (current.stillOn) AppButton(stringResource(R.string.sat_demo_off), { demo.switchOff() }, height = 36.dp)
+                        else AppButton(stringResource(R.string.sat_demo_dismiss), { demo.dismiss() }, kind = ButtonKind.OUTLINE, height = 36.dp)
                     else -> Unit
                 }
             }
