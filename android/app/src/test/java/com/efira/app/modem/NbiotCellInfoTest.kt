@@ -159,6 +159,8 @@ class NbiotCellInfoTest {
     fun aLowSatellitesDelayBends() {
         val told = satellite("002146c0800000251e7f680000003514800020000e078155ff97a71010c80000")
         assertEquals("LEO", told.orbit!!.kind)
+        assertFalse(told.later)
+        assertTrue(satellite("002146c4800000251e7f680000003514800020000c078155ff97896801900000").later)
         assertEquals(0.0, told.feederRecedingMs!!, 0.0)
         val later = told.asOf(told.at + 8_000)
         assertEquals(1_918.7, later.feederM!! - told.feederM!!, 0.1)

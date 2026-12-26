@@ -218,7 +218,7 @@ internal fun NbiotDedicatedPage(
         val told = cell?.satellite ?: return@AnimatedVisibility
         val satellite = history.lastOrNull()?.let { told.asOf(it.at) } ?: told
         // The last reading may still be of the cell before: its channel is not this satellite's.
-        val own = sim.primary?.cell?.takeIf { it.cellId == null || it.cellId == cell.cellId }
+        val own = sim.primary?.cell?.takeIf { it.cellId == cell.cellId }
         Column {
             Spacer(Modifier.height(10.dp))
             SatelliteCard(satellite, own?.run { band ?: arfcn?.let(::satelliteBandForEarfcn) }, own?.arfcn?.let(::lteDownlinkMhz), place)
@@ -288,7 +288,7 @@ private fun SatelliteCard(satellite: ServingSatellite, band: Int?, mhz: Double?,
     val orbit = satellite.orbit
     val look = if (orbit != null && place != null) orbit.from(place) else null
     val roundTrip = look?.let { satellite.roundTripMs(it.distance) }
-    val doppler = if (look != null && mhz != null) look.dopplerHz(mhz) else null
+    val doppler = if (look != null && mhz != null && (!satellite.later || orbit?.kind == "GEO")) look.dopplerHz(mhz) else null
     Card {
         Column(Modifier.animateContentSize(tween(200))) {
             TitleChip("Serving Satellite", ModemInk.nr)

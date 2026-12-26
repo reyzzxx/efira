@@ -24,11 +24,13 @@ data class NbiotCellInfo(
 
 /** A cell's satellite, from SIB31-NB. */
 data class ServingSatellite(
-    /**
-     * When it was heard, ms: the rest is of that moment. A cell may name a later one instead, within the next 10.24 s
-     * (epochTime), which is not read: nothing for a geostationary satellite, but a low one flies up to 75 km in that time.
-     */
+    /** When it was heard, ms: the rest is of that moment. */
     val at: Long,
+    /**
+     * The cell names a later moment instead, within the next 10.24 s (epochTime), which is not read: hardly anything for a
+     * geostationary satellite, but a low one flies up to 75 km in that time, and its Doppler is off by some kHz.
+     */
+    val later: Boolean,
     /** Null where the cell gives orbital elements instead of a position, which is not read. */
     val orbit: SatelliteOrbit?,
     /** The delay both ways between the satellite and the network's reference point, ms (nta-Common): 0 for the satellite itself. */
@@ -127,6 +129,7 @@ class NbiotCellTracker(private val decode: (L3Message) -> AsnNode?) {
             out = out.copy(
                 satellite = ServingSatellite(
                     at = at,
+                    later = told.find("epochTime-r17") != null,
                     orbit = orbit,
                     feederMs = common?.let { it * NTA_STEP_MS },
                     feederDriftNs = common?.let { (told.number("nta-CommonDrift-r17") ?: 0) * NTA_DRIFT_STEP_NS },

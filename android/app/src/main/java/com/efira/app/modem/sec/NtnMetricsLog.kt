@@ -50,8 +50,10 @@ class NtnMetricsLog(private val read: () -> String? = { RootShell.run(COMMAND, 5
                 }
             }
         }
-        // Never another cell's, also where an answer came after the SIM had left; nor one of before the clock was set back.
-        return found?.takeIf { it.at in since..now + 1_000 }?.let { item(it, now) }
+        // One of before the clock was set back: its time would come again.
+        if ((found?.at ?: 0) > now + 1_000) found = null
+        // Never another cell's, also where an answer came after the SIM had left.
+        return found?.takeIf { it.at >= since }?.let { item(it, now) }
     }
 
     companion object {

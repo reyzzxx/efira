@@ -69,6 +69,8 @@ class NtnMetricsLogTest {
         log = ""
         assertNull(metrics.item(start, start + 81_000))
         assertNull(metrics.item(start, start + 141_000))
+        // Nor when the clock is there again.
+        assertNull(metrics.item(start, start + 201_000))
     }
 
     @Test
