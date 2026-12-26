@@ -56,7 +56,8 @@ class SatelliteDemo(
         if (context.getSystemService(AudioManager::class.java).mode != AudioManager.MODE_NORMAL) return@begin State.Failed("Not during a call.")
         if (RootShell.ask() != RootAccess.GRANTED) return@begin State.Failed("This needs root.")
         // Where the first helper is killed, a second one ends the mode; not where the first has tried it in vain.
-        val failure = run("$HELPER on $SECONDS; case $? in 0|${SatelliteDemoRoot.IN_VAIN}) ;; *) $HELPER off ;; esac", starts = true)
+        val activity = context.packageManager.getLaunchIntentForPackage(context.packageName)?.component?.flattenToString().orEmpty()
+        val failure = run("$HELPER on $SECONDS '$activity'; case $? in 0|${SatelliteDemoRoot.IN_VAIN}) ;; *) $HELPER off ;; esac", starts = true)
         if (failure === SILENT) run("$HELPER off") else failure
     }
 

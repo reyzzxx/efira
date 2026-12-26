@@ -1,5 +1,6 @@
 package com.efira.app.modem
 
+import android.app.ActivityManager
 import android.content.Context
 import android.os.Looper
 import android.os.OutcomeReceiver
@@ -24,8 +25,8 @@ import kotlin.system.exitProcess
  *
  * Never the emergency mode: a session that is or becomes a real emergency one is not touched.
  *
- *   on <seconds>   on, then off
- *   off            off, in case the process above was killed
+ *   on <seconds> <activity>   on, then off; the activity is the app's
+ *   off                       off, in case the process above was killed
  *
  * It exits with 0 when nothing is left to do, with [IN_VAIN] when the mode did not end, and with anything else when it
  * was killed. Every way has its limit, also where Android gives no answer.
@@ -53,7 +54,7 @@ object SatelliteDemoRoot {
         thread(name = "demo") {
             finish(
                 try {
-                    if (seconds > 0) session(satellite, seconds) else switchOff(satellite, mayComeOn = true)
+                    if (seconds > 0) session(satellite, seconds, arguments.getOrNull(2)) else switchOff(satellite, mayComeOn = true)
                 } catch (failure: Throwable) {
                     "$STILL_ON${reason(failure)}."
                 },
@@ -75,7 +76,7 @@ object SatelliteDemoRoot {
         runCatching { File("/sys/power/wake_lock").writeText("$WAKE_LOCK ${TimeUnit.MINUTES.toNanos(10)}") }
     }
 
-    private fun session(satellite: Satellites, seconds: Long): String {
+    private fun session(satellite: Satellites, seconds: Long, activity: String?): String {
         when (satellite.isOn()) {
             false -> Unit
             // Someone else's session, perhaps a real one, or a demo that could not be ended: only the user can tell.
@@ -98,6 +99,7 @@ object SatelliteDemoRoot {
         }
         if (result == SUCCESS) {
             say("on")
+            if (activity != null) shrinkGuide(satellite.context, activity, stop)
             // Looks at the clock now and then: this wait's own stops while the phone sleeps.
             while (SystemClock.elapsedRealtime() < end) if (stop.await(1, TimeUnit.SECONDS)) break
         } else {
@@ -105,6 +107,29 @@ object SatelliteDemoRoot {
         }
         say("stopping")
         return switchOff(satellite, mayComeOn = result == null)
+    }
+
+    /**
+     * Android opens the phone's guide to the satellite over the whole screen each time. It makes itself a small window as
+     * soon as another app comes to the front: [activity] does, once, unless a [stop] was asked for, as the app may have
+     * been closed. The demo doesn't wait for this.
+     */
+    private fun shrinkGuide(context: Context, activity: String, stop: CountDownLatch) {
+        thread(isDaemon = true, name = "guide") {
+            runCatching {
+                val tasks = context.getSystemService(ActivityManager::class.java)
+                val until = SystemClock.elapsedRealtime() + GUIDE_MS
+                while (SystemClock.elapsedRealtime() < until && !stop.await(300, TimeUnit.MILLISECONDS)) {
+                    @Suppress("DEPRECATION")
+                    val top = tasks.getRunningTasks(1).firstOrNull()?.topActivity?.className ?: continue
+                    if (!top.contains("pointingui", ignoreCase = true)) continue
+                    // It has to be there before it can make itself small.
+                    if (stop.await(500, TimeUnit.MILLISECONDS)) break
+                    ProcessBuilder("am", "start", "-n", activity).redirectErrorStream(true).start().inputStream.readBytes()
+                    break
+                }
+            }
+        }
     }
 
     /**
@@ -135,7 +160,7 @@ object SatelliteDemoRoot {
     }
 
     /** android.telephony.satellite.SatelliteManager, whose switches are not in the SDK. */
-    private class Satellites(context: Context) {
+    private class Satellites(val context: Context) {
         private val manager: Any = context.getSystemService("satellite") ?: error("this phone has no satellite service")
 
         /** Asks for the demo when called; null when Android gives no answer. */
@@ -244,6 +269,9 @@ object SatelliteDemoRoot {
     /** Switching took 5 s on a Pixel 9 with Android 17. */
     private const val SWITCH_MS = 40_000L
     private const val ASK_MS = 5_000L
+
+    /** For the guide to come. */
+    private const val GUIDE_MS = 10_000L
 
     /** Longer than Android waits for its satellite modem (180 s). */
     private const val OFF_MS = 200_000L
