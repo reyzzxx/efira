@@ -67,6 +67,7 @@ class ShannonSource(
 
     /** The codec bandwidth of a call, on a Pixel ([ImsCodecLog]). */
     private val imsCodec = if (ShannonNv.pixel) ImsCodecLog() else null
+    private val ntnMetrics = if (ShannonNv.pixel) NtnMetricsLog() else null
 
     /** Time of the last round. */
     private var lastRoundAt = 0L
@@ -157,6 +158,7 @@ class ShannonSource(
         // The helper reports RTP for a few seconds past its last packet.
         val media = listOf(3, 4).any { (shared[SdmRaw.key(0x83, it)]?.ageMs ?: Int.MAX_VALUE) < RTP_FRESH_MS }
         imsCodec?.item(media, now)?.let { shared = shared + (SdmDecode.imsCodecKey to it) }
+        val metrics = ntnMetrics?.item((0..1).mapNotNull { SdmDecode.nbiotSince(it, now, decoding) }.maxOrNull(), now)
         // The modem's radio 1 is the first SIM slot.
         for (slot in shownSlots(cards.map { it.slot }, (0..1).filter { !byRadio[it + 1].isNullOrEmpty() })) {
             val card = cards.firstOrNull { it.slot == slot }
@@ -173,6 +175,14 @@ class ShannonSource(
             }
             val heard = carrier?.let { broadcast.item(slot + 1, card?.network, it, umtsCarriers[slot]!!.second, now, keep = !connected) }
             if (heard != null) items = items + (SdmDecode.umtsHeardKey to heard)
+            // The modem measures an NB-IoT cell in no item; its RIL tells Android, and a satellite's cell the phone's service.
+            val since = SdmDecode.nbiotSince(slot, now, decoding)
+            if (card != null && since != null) {
+                // Not the last cell's level.
+                androidLevel(card.subscriptionId)?.takeIf { now - it.ageMs >= since }?.let { items = items + (SdmDecode.androidLevelKey to it) }
+                metrics?.let { items = items + (SdmDecode.ntnMetricsKey to it) }
+                SdmDecode.nbiotHeard(slot, card.subscriptionId, now, decoding)?.let { items = items + (SdmDecode.nbiotHeardKey to it) }
+            }
             sims += SdmSimRaw(slot, card?.subscriptionId ?: (slot + 1), card?.carrier.orEmpty(), card != null, items)
         }
         lastRoundAt = now
@@ -207,6 +217,16 @@ class ShannonSource(
         }
     }
 
+    /** The LTE level Android holds for a SIM; the RIL reports it on change, every few seconds at most. */
+    private fun androidLevel(subscription: Int): SdmItem? {
+        // Its time needs Android 11.
+        if (android.os.Build.VERSION.SDK_INT < 30) return null
+        val signal = runCatching { context.getSystemService(TelephonyManager::class.java)?.createForSubscriptionId(subscription)?.signalStrength }.getOrNull() ?: return null
+        val lte = signal.getCellSignalStrengths(android.telephony.CellSignalStrengthLte::class.java).firstOrNull() ?: return null
+        val age = (android.os.SystemClock.elapsedRealtime() - signal.timestampMillis).coerceIn(0, Int.MAX_VALUE.toLong()).toInt()
+        return SdmDecode.androidLevel(age, lte.rsrp, lte.rsrq, lte.rssnr)
+    }
+
     /** [network]: MCC+MNC of the SIM's current network ("26202"), else the SIM's own; empty if unknown. */
     private class Card(val subscriptionId: Int, val slot: Int, val carrier: String, val network: String)
 
@@ -234,7 +254,7 @@ class ShannonSource(
         private const val FIRST_ANSWER_MS = 3_000L
 
         /** modemd/efira-sdmd.c's VERSION; bumped whenever what it requests from the modem or returns changes. */
-        const val HELPER_VERSION = "60"
+        const val HELPER_VERSION = "61"
 
         /**
          * SIM slots a reading includes: those the phone lists, once it lists any. A slot without a SIM (card removed,

@@ -85,6 +85,23 @@
     <string name="modem_distance_km">%s km</string>
     <string name="modem_options">Options</string>
     <string name="modem_more">More</string>
+    <string name="sat_demo_title">Satellite demo</string>
+    <string name="sat_demo_ask">Start satellite demo?</string>
+    <string name="sat_demo_cost">Your SIM is switched off for it. You may not be able to make emergency calls until it ends.</string>
+    <string name="sat_demo_offline">No calls, SMS or mobile data. Wi-Fi may drop too.</string>
+    <string name="sat_demo_end">It ends by itself after %1$d minutes, or with Stop.</string>
+    <string name="sat_demo_silent">No message is sent.</string>
+    <string name="sat_demo_outside">Go outside and point the phone at the satellite.</string>
+    <string name="sat_demo_start">Start</string>
+    <string name="sat_demo_cancel">Cancel</string>
+    <string name="sat_demo_stop">Stop</string>
+    <string name="sat_demo_off">Switch off</string>
+    <string name="sat_demo_dismiss">OK</string>
+    <string name="sat_demo_starting">Satellite demo: switching on…</string>
+    <string name="sat_demo_on">Satellite demo: %1$d s left. Your SIM is off.</string>
+    <string name="sat_demo_stopping">Satellite demo: switching off…</string>
+    <string name="sat_demo_returning">Satellite demo over. Your SIM is looking for its network…</string>
+    <string name="sat_demo_failed">Satellite demo: %1$s</string>
     <string name="modem_exit">Exit</string>
     <!-- Indoor testing, then Car mode. -->
     <string name="indoor_title">Indoor testing</string>

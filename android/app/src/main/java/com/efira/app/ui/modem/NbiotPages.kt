@@ -21,13 +21,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.efira.app.modem.AHEAD_MS
 import com.efira.app.modem.HISTORY_MS
+import com.efira.app.modem.LatLon
+import com.efira.app.modem.NbiotCellInfo
 import com.efira.app.modem.RadioCell
 import com.efira.app.modem.ResolvedSim
 import com.efira.app.modem.Sample
+import com.efira.app.modem.Satellite
+import com.efira.app.modem.SatelliteOrbit
+import com.efira.app.modem.ServingSatellite
 import com.efira.app.modem.qc.DiagCarrier
 import com.efira.app.modem.qc.DiagNbiot
+import com.efira.app.modem.qc.lteDownlinkMhz
+import com.efira.app.modem.qc.satelliteBandForEarfcn
 import com.efira.app.ui.settings.Card
 import com.efira.app.ui.settings.Text
+import com.efira.app.ui.settings.hideId
 import com.efira.app.ui.theme.AppType
 import com.efira.app.ui.theme.appColors
 import java.util.Locale
@@ -58,8 +66,10 @@ internal fun NbiotDataPage(
         Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        NbiotTotal("Thput DL", dl?.kbps ?: 0.0, Modifier.weight(1f))
-        NbiotTotal("Thput UL", ul?.kbps ?: 0.0, Modifier.weight(1f))
+        // A modem that names no PCI counts no traffic either (Shannon): unknown, not zero.
+        val counted = dl != null || ul != null || nbiot.pci != null
+        NbiotTotal("Thput DL", if (counted) dl?.kbps ?: 0.0 else null, Modifier.weight(1f))
+        NbiotTotal("Thput UL", if (counted) ul?.kbps ?: 0.0 else null, Modifier.weight(1f))
     }
 
     // NPDSCH Downlink card.
@@ -147,10 +157,13 @@ internal fun NbiotDataPage(
 
 @Composable
 internal fun NbiotDedicatedPage(
-    @Suppress("UNUSED_PARAMETER") sim: ResolvedSim,
+    sim: ResolvedSim,
     nbiot: DiagNbiot,
     history: List<Sample>,
     ahead: List<Sample> = emptyList(),
+    /** What the cell broadcasts of itself, and the phone's place, for the way to a satellite. */
+    cell: NbiotCellInfo? = null,
+    place: LatLon? = null,
 ) {
     val taText = nbiot.timingAdvance?.let { ta ->
         val metres = (ta * RadioCell.LTE_TA_STEP_M).roundToInt()
@@ -166,6 +179,8 @@ internal fun NbiotDedicatedPage(
             Facts("Subcarrier Spacing", nbiot.scsKhz?.let(::nbScs), "TX Antennas", nbiot.txAntennas?.toString())
             Facts("UL EARFCN", nbiot.ulEarfcn?.toString(), "Access Barring", nbiot.accessBarring?.let { if (it) "Enabled" else "Off" })
             Facts("Srxlev / Rank", nbPair(nbiot.srxlev, nbiot.rank), "Timing Advance", taText)
+            nbiot.reads?.let { Facts("MIB Read / Broken", nbPair(it.mib, it.mibFailed), "SIB1 Read / Broken", nbPair(it.sib1, it.sib1Failed)) }
+            nbiot.frequencyOffset?.let { Facts("Frequency Offset", nbSigned(it), null, null) }
             PartLine()
             MatrixLine("RSRP / RSRQ", 2) { col ->
                 if (col == 0) LevelBar(Level.RSRP, nbiot.rsrp, nbiot.rsrp?.let { "${level(it)} dBm" })
@@ -188,6 +203,27 @@ internal fun NbiotDedicatedPage(
                 }
             }
             Spacer(Modifier.height(4.dp))
+        }
+    }
+
+    // What the cell broadcasts: access, random access, and a satellite's cell its satellite.
+    AnimatedVisibility(visible = cell != null, enter = nbEnter, exit = nbExit) {
+        val c = cell ?: return@AnimatedVisibility
+        Column {
+            Spacer(Modifier.height(10.dp))
+            BroadcastCard(c)
+        }
+    }
+    AnimatedVisibility(visible = cell?.satellite != null, enter = nbEnter, exit = nbExit) {
+        val told = cell?.satellite ?: return@AnimatedVisibility
+        val satellite = history.lastOrNull()?.let { told.asOf(it.at) } ?: told
+        // The last reading may still be of the cell before: its channel is not this satellite's. Without a cell ID, as
+        // Qualcomm's may be, one after the broadcast is this cell's.
+        val readAt = history.lastOrNull()?.at ?: 0
+        val own = sim.primary?.cell?.takeIf { if (it.cellId == null) readAt >= told.at else it.cellId == cell.cellId }
+        Column {
+            Spacer(Modifier.height(10.dp))
+            SatelliteCard(satellite, own?.run { band ?: arfcn?.let(::satelliteBandForEarfcn) }, own?.arfcn?.let(::lteDownlinkMhz), place)
         }
     }
 
@@ -234,6 +270,67 @@ internal fun NbiotDedicatedPage(
     )
 }
 
+@Composable
+private fun BroadcastCard(cell: NbiotCellInfo) {
+    Card {
+        Column(Modifier.animateContentSize(tween(200))) {
+            TitleChip("System Information", ModemInk.second)
+            Facts("Min. RSRP", cell.leastRsrp?.let { nbDbm(it.toDouble()) }, "NRS Power", cell.nrsPower?.let { nbDbm(it.toDouble()) })
+            Facts("NPRACH", cell.nprachSubcarriers?.let { "$it × 3.75 kHz" }, "Preamble Repetitions", cell.nprachRepetitions?.toString())
+            // A satellite's cell is barred to phones that don't know NTN, and says apart whether to those that do.
+            Facts("Barred", cell.barred?.let(::nbYesNo), if (cell.barredNtn != null) "Barred for NTN" else null, cell.barredNtn?.let(::nbYesNo))
+            Spacer(Modifier.height(4.dp))
+        }
+    }
+}
+
+/** The way to the satellite tells where the phone is: hidden like the IDs. */
+@Composable
+private fun SatelliteCard(satellite: ServingSatellite, band: Int?, mhz: Double?, place: LatLon?) {
+    val orbit = satellite.orbit
+    val look = if (orbit != null && place != null) orbit.from(place) else null
+    val roundTrip = look?.let { satellite.roundTripMs(it.distance) }
+    val doppler = if (look != null && mhz != null && (!satellite.later || orbit?.kind == "GEO")) look.dopplerHz(mhz) else null
+    Card {
+        Column(Modifier.animateContentSize(tween(200))) {
+            TitleChip("Serving Satellite", ModemInk.nr)
+            if (orbit != null) {
+                val name = Satellite.geostationary(band, orbit)
+                if (name != null) Facts("Satellite", name, null, null)
+                Facts("Orbit", orbit.kind, "Altitude", nbKilometres(orbit.altitude))
+                Facts("Longitude", nbDegrees(orbit.longitude, "E", "W"), "Latitude", nbDegrees(orbit.latitude, "N", "S"))
+                Facts("Inclination", String.format(Locale.US, "%.2f°", orbit.inclination), "Moving", nbMoving(orbit))
+                Facts("Distance", hideId(look?.distance?.let(::nbWay)), "Round Trip", hideId(roundTrip?.let { "${it.roundToInt()} ms" }))
+                Facts("Elevation", hideId(look?.elevation?.let(::nbWholeDegrees)), "Azimuth", hideId(look?.azimuth?.let(::nbWholeDegrees)))
+                Facts("Doppler", hideId(doppler?.let { "${nbSigned(it.roundToInt())} Hz" }), null, null)
+            }
+            satellite.feederM?.let {
+                // Where the network counts from may be on the way to the ground station.
+                Facts(if (satellite.beyondMs > 0) "Reference Point" else "Ground Station", nbWay(it), "Range Rate", satellite.feederRecedingMs?.let { "${nbSigned(it)} m/s" })
+            }
+            Facts("K-Offset", satellite.offsetMs?.let { "$it ms" }, "Sync Validity", satellite.validS?.let { "$it s" })
+            Spacer(Modifier.height(4.dp))
+        }
+    }
+}
+
+private fun nbYesNo(value: Boolean): String = if (value) "Yes" else "No"
+private fun nbKilometres(metres: Double): String = String.format(Locale.US, "%,.0f km", metres / 1000).replace(',', ' ')
+
+/** A way that changes as one looks: "38 846.2 km". */
+private fun nbWay(metres: Double): String = String.format(Locale.US, "%,.1f km", metres / 1000).replace(',', ' ')
+private fun nbWholeDegrees(value: Double): String = "${value.roundToInt()}°".replace('-', '−')
+private fun nbSigned(value: Int): String = String.format(Locale.US, "%+d", value).replace('-', '−').replace("+0", "0")
+private fun nbSigned(value: Double): String = String.format(Locale.US, "%+.1f", value).replace('-', '−')
+
+/** "73 m/s N": over the ground, by the nearest of eight directions. */
+private fun nbMoving(orbit: SatelliteOrbit): String {
+    val to = listOf("N", "NE", "E", "SE", "S", "SW", "W", "NW")[(orbit.course / 45).roundToInt() % 8]
+    return if (orbit.speed < 1_000) "${orbit.speed.roundToInt()} m/s $to" else String.format(Locale.US, "%.1f km/s %s", orbit.speed / 1_000, to)
+}
+private fun nbDegrees(value: Double, positive: String, negative: String): String =
+    String.format(Locale.US, "%.2f° %s", Math.abs(value), if (value < 0) negative else positive)
+
 /** Smooth Cat-M1 / eMTC card shown on LTE Data Metrics and Dedicated Mode pages when coverage enhancement is active. */
 @Composable
 internal fun CatM1Card(carrier: DiagCarrier?) {
@@ -266,12 +363,12 @@ internal fun shortNbiotOpMode(opMode: String): String = when {
 }
 
 @Composable
-private fun NbiotTotal(label: String, kbps: Double, modifier: Modifier = Modifier) {
+private fun NbiotTotal(label: String, kbps: Double?, modifier: Modifier = Modifier) {
     val colors = appColors
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         Text(label, style = AppType.px11, color = colors.mutedForeground)
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(nbKbpsValue(kbps), style = AppType.xl.copy(fontFeatureSettings = "tnum", fontWeight = FontWeight(600)), color = ModemInk.value)
+            Text(kbps?.let(::nbKbpsValue) ?: "–", style = AppType.xl.copy(fontFeatureSettings = "tnum", fontWeight = FontWeight(600)), color = ModemInk.value)
             Text("kbps", style = AppType.px11, color = colors.mutedForeground, modifier = Modifier.padding(bottom = 4.dp))
         }
     }

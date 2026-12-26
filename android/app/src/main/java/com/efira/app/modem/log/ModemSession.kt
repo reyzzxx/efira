@@ -68,6 +68,8 @@ class SessionView(
     val umts: Map<Int, com.efira.app.modem.UmtsCellInfo> = emptyMap(),
     /** Last known values of figures the reading's carriers lack ([com.efira.app.modem.withHeld]). */
     val linkHeld: com.efira.app.modem.LinkHeld = com.efira.app.modem.LinkHeld.NONE,
+    /** What each SIM's NB-IoT cell broadcasts, its satellite included. */
+    val nbiot: Map<Int, com.efira.app.modem.NbiotCellInfo> = emptyMap(),
 )
 
 /**
@@ -114,6 +116,7 @@ class ModemSession private constructor(
     private val vendors = Track<Timed<Map<String, com.efira.app.modem.EnbVendor>>> { it.at }
     private val frames = Track<Timed<Map<Int, com.efira.app.modem.NrFrame>>> { it.at }
     private val umts = Track<Timed<Map<Int, com.efira.app.modem.UmtsCellInfo>>> { it.at }
+    private val nbiot = Track<Timed<Map<Int, com.efira.app.modem.NbiotCellInfo>>> { it.at }
     private val linkHelds = Track<Timed<com.efira.app.modem.LinkHeld>> { it.at }
 
     /**
@@ -354,13 +357,14 @@ class ModemSession private constructor(
     private fun ingestServed(slot: Int, at: Long, cell: RadioCell) {
         val track = served[slot]
         val last = if (track.size > 0) track[track.size - 1].value else null
-        val sameRadio = last != null && last.rat == cell.rat && last.pci == cell.pci && last.arfcn == cell.arfcn
+        val sameRadio = last != null && last.sameRadio(cell)
         // Past a handover some modems give the new PCI with the last cell's identity for up to a quarter of a second.
         val left = leftBehind[slot]
         val stale = cell.cellId != null && if (sameRadio) left != null && left.value == cell.cellId && at - left.at < IDENTITY_SETTLE_MS else (last?.cellId ?: left?.value) == cell.cellId
         if (!stale) leftBehind[slot] = null else if (!sameRadio) leftBehind[slot] = Timed(at, cell.cellId!!)
         val id = cell.cellId.takeUnless { stale }
-        if (sameRadio && last!!.cellId == id && last.tac == cell.tac && last.mcc == cell.mcc && last.mnc == cell.mnc) return
+        val channelTold = cell.arfcn != null && last?.arfcn == null
+        if (sameRadio && !channelTold && last!!.cellId == id && last.tac == cell.tac && last.mcc == cell.mcc && last.mnc == cell.mnc) return
         track.add(Timed(at, RadioCell(cell.rat, cell.role, cell.mcc, cell.mnc, cell.tac, id, cell.pci, cell.arfcn)))
     }
 
@@ -403,6 +407,7 @@ class ModemSession private constructor(
         changes.vendors?.let { vendors.add(Timed(at, it)) }
         changes.frames?.let { frames.add(Timed(at, it)) }
         changes.umts?.let { umts.add(Timed(at, it)) }
+        changes.nbiot?.let { nbiot.add(Timed(at, it)) }
     }
 
     private fun ingestNote(note: NoteRecord) {
@@ -606,14 +611,14 @@ class ModemSession private constructor(
     /**
      * What a part of this log from [from] to [to] needs ahead of its first record ([LogCut]), each at its own time:
      * the last fix if at most [LEAD_PLACE_MS] old; Android's last word on each SIM's data, network, links and IMS voice;
-     * the signalling that named the cells of [from] ([namedBy]); an indoor walk going on at [from] (its plan and pins so
+     * the signalling that named the cells of [from] ([namedBy], [nbiotBroadcast]); an indoor walk going on at [from] (its plan and pins so
      * far) and the plans of the part's own pins.
      */
     fun lead(from: Long, to: Long): List<LogRecord> = synchronized(lock) {
         val out = ArrayList<LogRecord>()
         places.last(from - 1)?.takeIf { from - it.at <= LEAD_PLACE_MS }?.let { out += PlaceRecord(it.at, it.value.lat, it.value.lon) }
         for (track in androidStates.values) track.last(from - 1)?.takeIf { it.at < from }?.let { out += SignalRecord(it) }
-        for (slot in 0 until SLOTS) out += namedBy(slot, from)
+        for (slot in 0 until SLOTS) out += namedBy(slot, from) + nbiotBroadcast(slot, from)
         val steps = indoor.all()
         val before = steps.filter { it.at < from }
         val plans = HashMap<Long, Timed<IndoorStep>>()
@@ -641,6 +646,21 @@ class ModemSession private constructor(
         val command = heard.subList(0, sib1.coerceAtLeast(0)).indexOfLast { message -> message.names(FactKind.HANDOVER) { it.code >= 0 } }
         if (command < 0 || heard[sib1].at - heard[command].at > COMMANDED_MS) return emptyList()
         return listOf(heard[command], heard[sib1]).mapNotNull(com.efira.app.modem.sec.SdmDecode::rawOf).map(::SignalRecord)
+    }
+
+    /**
+     * What the NB-IoT cell the SIM in [slot] was on before [at] had broadcast: the modem's readings name no such cell
+     * ([com.efira.app.modem.sec.SdmDecode]), and it reads each block once.
+     */
+    private fun nbiotBroadcast(slot: Int, at: Long): List<LogRecord> {
+        val since = com.efira.app.modem.sec.SdmDecode.nbiotSince(slot, at - 1, stream.shannon) ?: return emptyList()
+        // Not for another SIM in its slot.
+        val before = readings.last(at - 1)?.takeIf { it.at >= since }
+        if (before != null && (readingOf(before) as? Reading.Cells)?.snapshot?.sims?.none { it.slot == slot && it.diag?.nbiot != null } != false) return emptyList()
+        val heard = messages[slot].upTo(at - 1)
+        val mode = heard.lastOrNull { it.at <= since && it.channel == "BCCH-BCH-NB" }
+        val blocks = processor.nbiotTold(heard.filter { it.at >= since && it.channel == "BCCH-DL-SCH-NB" })
+        return (listOfNotNull(mode) + blocks).mapNotNull(com.efira.app.modem.sec.SdmDecode::rawOf).map(::SignalRecord)
     }
 
     /** Waits for the writing thread to catch up (tests read the file meanwhile). */
@@ -753,6 +773,7 @@ class ModemSession private constructor(
         val made = vendors.last(at)?.value.orEmpty()
         val framed = frames.last(at)?.value.orEmpty()
         val umtsTold = umts.last(at)?.value.orEmpty()
+        val nbiotTold = nbiot.last(at)?.value.orEmpty()
         val held = linkHelds.last(at)?.value ?: com.efira.app.modem.LinkHeld.NONE
         // The span up to the newest reading shown, as far as a chart zooms out. A view into the track (no copy of up to
         // HISTORY_MOST samples twice per reading); its start is found by track keys, then by sample times (an early
@@ -767,7 +788,7 @@ class ModemSession private constructor(
             track.upTo(at).subList(from, upTo)
         }
         val ahead = (0 until SLOTS).associateWith { slot -> after(samples[slot], at, charts.getValue(slot)) }
-        return { reading, readingAt -> SessionView(at, reading, readingAt, place, shownMessages, shownEvents, accesses, bearers, cyclic, charts, named, called, ahead, configured, broadcast, link, told, capable, made, framed, umtsTold, held) }
+        return { reading, readingAt -> SessionView(at, reading, readingAt, place, shownMessages, shownEvents, accesses, bearers, cyclic, charts, named, called, ahead, configured, broadcast, link, told, capable, made, framed, umtsTold, held, nbiotTold) }
     }
 
     /**
@@ -973,7 +994,10 @@ class ModemSession private constructor(
                 is RoundRecord -> ingestReading(record.at, ref, runCatching { QcDecode.reading(record.raw) }.getOrElse { Reading.Stopped(com.efira.app.modem.Blocked.NO_SIM) })
                 is SdmRoundRecord -> ingestReading(record.at, ref, runCatching { com.efira.app.modem.sec.SdmDecode.reading(record.raw, stream.shannon) }.getOrElse { Reading.Stopped(com.efira.app.modem.Blocked.NO_SIM) })
                 is CellsRecord -> ingestReading(record.at, ref, Reading.Cells(record.snapshot, stats = record.stats))
-                is StoppedRecord -> ingestReading(record.at, ref, Reading.Stopped(record.reason))
+                is StoppedRecord -> {
+                    com.efira.app.modem.sec.SdmDecode.stopped(record.at, record.reason, stream.shannon)
+                    ingestReading(record.at, ref, Reading.Stopped(record.reason))
+                }
                 is PlaceRecord -> {
                     places.add(Timed(record.at, LatLon(record.lat, record.lon)))
                     touch(record.at)

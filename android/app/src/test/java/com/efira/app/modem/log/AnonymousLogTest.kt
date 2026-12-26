@@ -498,7 +498,7 @@ class AnonymousLogTest {
         assertEquals("ack dpcchPower dtx etfci happy mbps mbpsPhy modulation nack retx servingGrant spreadingFactor ttiMs", fields(com.efira.app.modem.qc.WcdmaHsupa::class.java))
         // NB-IoT: serving pci and neighbour cells' pci are mapped through code(Rat.LTE, pci); RF/DCI/RACH/data figures identify nothing.
         assertEquals(
-            "accessBarring bandwidthMhz cells dci downlink earfcn operationMode pci rach rank rsrp rsrpRx rsrq rsrqRx rssi rssiRx scsKhz snr snrRx srxlev timingAdvance txAntennas ulEarfcn uplink",
+            "accessBarring bandwidthMhz cells dci downlink earfcn frequencyOffset operationMode pci rach rank reads rsrp rsrpRx rsrq rsrqRx rssi rssiRx scsKhz snr snrRx srxlev timingAdvance txAntennas ulEarfcn uplink",
             fields(com.efira.app.modem.qc.DiagNbiot::class.java),
         )
         assertEquals("earfcn pci rank rsrp rsrq rssi", fields(com.efira.app.modem.qc.NbiotCellMeas::class.java))
@@ -506,6 +506,7 @@ class AnonymousLogTest {
         assertEquals("ack bler kbps kbpsPhy mcs nack phr repetitions resourceUnits tones transportBlocks txPower", fields(com.efira.app.modem.qc.NbiotUplink::class.java))
         assertEquals("dciRepN0 dciRepN1 dlGrants dlRepetitions ulGrants ulRepetitions", fields(com.efira.app.modem.qc.NbiotDci::class.java))
         assertEquals("actualTxPower cpLength ecl msg3Delay msg3Mcs msg3Tones passed raRnti repetitions txPower", fields(com.efira.app.modem.qc.NbiotRach::class.java))
+        assertEquals("mib mibFailed sib1 sib1Failed", fields(com.efira.app.modem.qc.NbiotReads::class.java))
         // CDMA2000 1xRTT / 1xEV-DO: pn and pilot PNs are mapped through code(Rat.CDMA/EVDO, pn); RF/DRC/state figures identify nothing.
         assertEquals("band channel ecio fer pilots pn radioConfig rssi rssiRx state txPower", fields(com.efira.app.modem.qc.DiagCdma::class.java))
         assertEquals(

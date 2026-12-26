@@ -1113,7 +1113,7 @@ object ModemEvents {
             was == null && isNow != null -> if (!lteReported && !named(isNow)) add("${family(isNow.rat)}_Cell_Selection", describe(isNow))
             was != null && isNow != null && was.rat != isNow.rat -> if (!reported) add("RAT_Change", "${was.rat.label} → ${isNow.rat.label}, ${describe(isNow)}")
             // An identity that comes later, or is lost, is the same cell's.
-            was != null && isNow != null && (was.pci != isNow.pci || was.arfcn != isNow.arfcn || was.cellId != null && isNow.cellId != null && was.cellId != isNow.cellId) -> when {
+            was != null && isNow != null && (!was.sameRadio(isNow) || was.cellId != null && isNow.cellId != null && was.cellId != isNow.cellId) -> when {
                 connected == true || named(isNow) -> Unit
                 connected == false -> if (!lteReported) add("${family(isNow.rat)}_Cell_Reselection", "${describe(was)} → ${describe(isNow)}")
                 // Idle or connected is unknown: neither reselection nor handover can be claimed.

@@ -51,6 +51,15 @@ class SdmState {
     /** Per SIM (1-based): latest LTE RRC state from 0x02:0x51 when delivered as a signalling message (older recordings). */
     internal val lteRrcState = HashMap<Int, String>()
 
+    /**
+     * Per SIM (1-based): the NB-IoT cells its RRC named, oldest dropped first. A modem reports such a cell in none of
+     * its readings ([SdmDecode.nbiotCell]).
+     */
+    internal val nbiotCells = HashMap<Int, ArrayDeque<NbiotCell>>()
+
+    /** Per SIM (1-based): the operation mode of the last MIB-NB; its SIB1-NB follows. */
+    internal val nbiotModes = HashMap<Int, Pair<Long, String>>()
+
     /** A snapshot: decoding into it leaves this one unchanged. */
     fun copy(): SdmState = synchronized(this) {
         val copy = SdmState()
@@ -68,6 +77,8 @@ class SdmState {
         for ((sim, heard) in cdmaHeard) copy.cdmaHeard[sim] = heard.copy()
         copy.lteDlAt.putAll(lteDlAt)
         copy.lteRrcState.putAll(lteRrcState)
+        for ((sim, cells) in nbiotCells) copy.nbiotCells[sim] = cells.mapTo(ArrayDeque()) { it.copy() }
+        copy.nbiotModes.putAll(nbiotModes)
         copy
     }
 
@@ -104,6 +115,26 @@ class SdmState {
      * included), sent again, received, received in error; and the change since the record before. Not changed once made.
      */
     internal class RlcAm(val at: Long, val counts: Map<Int, IntArray>, val round: SdmDecode.RlcAmRound?)
+
+    /**
+     * An NB-IoT cell as its SIB1-NB named it at [at] (ms) and the first reading that had the SIM elsewhere or gone
+     * ([until]; null while on it): a past moment read again finds the cell of its own time.
+     */
+    internal class NbiotCell(val at: Long, val number: Long, val sib: com.efira.app.modem.qc.L3.NbiotSib1, val operationMode: String?, var until: Long? = null) {
+        /** The SIM on it, from the first reading of it. */
+        var subscriptionId: Int? = null
+
+        /** The first of the readings in a row that have the SIM elsewhere or gone: one alone may be a gap. */
+        var awayAt: Long? = null
+
+        /** The same stay, heard of again at [at]. */
+        fun again(at: Long, number: Long) = NbiotCell(at, number, sib, operationMode).also { it.subscriptionId = subscriptionId }
+
+        fun copy() = NbiotCell(at, number, sib, operationMode, until).also {
+            it.subscriptionId = subscriptionId
+            it.awayAt = awayAt
+        }
+    }
 
     /** A 2G cell without its CID. */
     internal data class GsmCellKey(val mcc: String, val mnc: String, val lac: Int, val arfcn: Int, val bsic: Int?)

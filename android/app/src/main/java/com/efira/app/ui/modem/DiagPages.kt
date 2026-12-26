@@ -215,6 +215,8 @@ internal fun GraphPage(sim: ResolvedSim, history: List<Sample>, ahead: List<Samp
     val power = Series(if (sim.sim.diag?.totals == null) "PUSCH TxPower" else "TxPower", ChartColors.violet, GRAPH_LOW, powerTop) { it.pusch }
     val beside = inSight.mapNotNull { if (nsa(sim)) it.nrSinr else it.s1Sinr }
     val sinrTop = graphTop((inSight.mapNotNull { it.sinr } + beside).maxOrNull())
+    // NB-IoT works far below LTE: a satellite's cell comes in at −125 to −140 dBm.
+    val levelLow = if (sim.sim.diag?.nbiot != null) -150.0 else -120.0
     val lines = if (sa(sim)) {
         listOf(
             Series("SS-RSRP", ChartColors.blue, -120.0, -30.0) { it.rsrp },
@@ -233,10 +235,10 @@ internal fun GraphPage(sim: ResolvedSim, history: List<Sample>, ahead: List<Samp
         )
     } else {
         listOf(
-            Series("RSRP", ChartColors.blue, -120.0, -30.0) { it.rsrp },
-            Series("RSRP S1", ChartColors.cyan, -120.0, -30.0) { it.s1Rsrp },
-            Series("RSSI", ChartColors.red, -120.0, -30.0) { it.rssi },
-            Series("RSSI S1", ChartColors.rose, -120.0, -30.0) { it.s1Rssi },
+            Series("RSRP", ChartColors.blue, levelLow, -30.0) { it.rsrp },
+            Series("RSRP S1", ChartColors.cyan, levelLow, -30.0) { it.s1Rsrp },
+            Series("RSSI", ChartColors.red, levelLow, -30.0) { it.rssi },
+            Series("RSSI S1", ChartColors.rose, levelLow, -30.0) { it.s1Rssi },
             Series("SINR", ChartColors.amber, GRAPH_LOW, sinrTop, digits = 1) { it.sinr },
             Series("SINR S1", ChartColors.orange, GRAPH_LOW, sinrTop, digits = 1) { it.s1Sinr },
             power,
@@ -245,7 +247,7 @@ internal fun GraphPage(sim: ResolvedSim, history: List<Sample>, ahead: List<Samp
     SeriesChart(
         history,
         lines,
-        left = listOf("−30", "−75", "−120").zip(graphLabels(sinrTop)) { level, sinr -> "$level / $sinr" },
+        left = listOf(-30.0, (levelLow - 30) / 2, levelLow).map(::trim).zip(graphLabels(sinrTop)) { level, sinr -> "$level / $sinr" },
         right = if (history.any { it.pusch != null } || ahead.any { it.pusch != null }) graphLabels(powerTop) else null,
         height = 230.dp,
         ahead = ahead,
@@ -441,7 +443,11 @@ private fun wayBand(band: String?, mhz: Double?): String? = bandWidth(band, mhz?
 
 /** With NR, the NR carrier is shown: it carries most of the traffic then. */
 @Composable
-internal fun DedicatedPage(sim: ResolvedSim, history: List<Sample>, problem: String?, uplinkExtended: Boolean?, ahead: List<Sample> = emptyList()) {
+internal fun DedicatedPage(
+    sim: ResolvedSim, history: List<Sample>, problem: String?, uplinkExtended: Boolean?, ahead: List<Sample> = emptyList(),
+    /** What an NB-IoT cell broadcasts, and the phone's place, for the way to its satellite. */
+    nbiotCell: com.efira.app.modem.NbiotCellInfo? = null, place: com.efira.app.modem.LatLon? = null,
+) {
     val nr = sim.sim.diag?.nr?.let { legs -> legs.firstOrNull { it.pcell != false } ?: legs.firstOrNull() }
     val isNbiot = nbiotActive(sim)
     PageHeading(when {
@@ -454,7 +460,7 @@ internal fun DedicatedPage(sim: ResolvedSim, history: List<Sample>, problem: Str
         return
     }
     if (isNbiot) {
-        NbiotDedicatedPage(sim, sim.sim.diag.nbiot!!, history, ahead)
+        NbiotDedicatedPage(sim, sim.sim.diag.nbiot!!, history, ahead, nbiotCell, place)
         return
     }
     val first = carriers(sim).firstOrNull()
