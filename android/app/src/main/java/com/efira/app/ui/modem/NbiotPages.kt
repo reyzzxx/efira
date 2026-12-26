@@ -217,9 +217,11 @@ internal fun NbiotDedicatedPage(
     AnimatedVisibility(visible = cell?.satellite != null, enter = nbEnter, exit = nbExit) {
         val told = cell?.satellite ?: return@AnimatedVisibility
         val satellite = history.lastOrNull()?.let { told.asOf(it.at) } ?: told
+        // The last reading may still be of the cell before: its channel is not this satellite's.
+        val own = sim.primary?.cell?.takeIf { it.cellId == null || it.cellId == cell.cellId }
         Column {
             Spacer(Modifier.height(10.dp))
-            SatelliteCard(satellite, sim.primary?.cell?.run { band ?: arfcn?.let(::satelliteBandForEarfcn) }, sim.primary?.cell?.arfcn?.let(::lteDownlinkMhz), place)
+            SatelliteCard(satellite, own?.run { band ?: arfcn?.let(::satelliteBandForEarfcn) }, own?.arfcn?.let(::lteDownlinkMhz), place)
         }
     }
 
@@ -285,7 +287,7 @@ private fun BroadcastCard(cell: NbiotCellInfo) {
 private fun SatelliteCard(satellite: ServingSatellite, band: Int?, mhz: Double?, place: LatLon?) {
     val orbit = satellite.orbit
     val look = if (orbit != null && place != null) orbit.from(place) else null
-    val roundTrip = if (look != null && satellite.feederMs != null) 2_000 * look.distance / SatelliteOrbit.LIGHT_M_S + satellite.feederMs else null
+    val roundTrip = look?.let { satellite.roundTripMs(it.distance) }
     val doppler = if (look != null && mhz != null) look.dopplerHz(mhz) else null
     Card {
         Column(Modifier.animateContentSize(tween(200))) {
@@ -300,8 +302,9 @@ private fun SatelliteCard(satellite: ServingSatellite, band: Int?, mhz: Double?,
                 Facts("Elevation", hideId(look?.elevation?.let(::nbWholeDegrees)), "Azimuth", hideId(look?.azimuth?.let(::nbWholeDegrees)))
                 Facts("Doppler", hideId(doppler?.let { "${nbSigned(it.roundToInt())} Hz" }), null, null)
             }
-            if (satellite.feederMs != null) {
-                Facts("Ground Station", satellite.feederM?.let(::nbWay), "Range Rate", satellite.feederRecedingMs?.let { "${nbSigned(it)} m/s" })
+            satellite.feederM?.let {
+                // Where the network counts from may be on the way to the ground station.
+                Facts(if (satellite.beyondMs > 0) "Reference Point" else "Ground Station", nbWay(it), "Range Rate", satellite.feederRecedingMs?.let { "${nbSigned(it)} m/s" })
             }
             Facts("K-Offset", satellite.offsetMs?.let { "$it ms" }, "Sync Validity", satellite.validS?.let { "$it s" })
             Spacer(Modifier.height(4.dp))

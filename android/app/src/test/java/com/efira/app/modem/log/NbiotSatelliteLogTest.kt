@@ -196,7 +196,8 @@ class NbiotSatelliteLogTest {
         assertNull(after.nbiot.getValue(1).satellite!!.run { feederMs ?: feederDriftNs })
         for (log in listOf(ModemSession.load(file, decoder), session)) {
             val nbiot = log.satellite(38)!!.diag!!.nbiot!!
-            assertEquals(-189, nbiot.frequencyOffset)
+            // Of a low satellite, the way it changes would tell where the phone is and when.
+            assertEquals(if (log === session) null else -189, nbiot.frequencyOffset)
             assertEquals(NbiotReads(4, 132, 4, 0), nbiot.reads)
         }
     }

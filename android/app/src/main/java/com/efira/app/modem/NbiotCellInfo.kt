@@ -24,43 +24,59 @@ data class NbiotCellInfo(
 
 /** A cell's satellite, from SIB31-NB. */
 data class ServingSatellite(
-    /** When it was heard, ms: the rest is of that moment. */
+    /**
+     * When it was heard, ms: the rest is of that moment. A cell may name a later one instead, within the next 10.24 s
+     * (epochTime), which is not read: nothing for a geostationary satellite, but a low one flies up to 75 km in that time.
+     */
     val at: Long,
     /** Null where the cell gives orbital elements instead of a position, which is not read. */
     val orbit: SatelliteOrbit?,
-    /** The delay both ways between the satellite and the network's reference point, ms (nta-Common). */
+    /** The delay both ways between the satellite and the network's reference point, ms (nta-Common): 0 for the satellite itself. */
     val feederMs: Double?,
-    /** How that delay changes, nanoseconds a second (nta-CommonDrift). */
+    /** How that delay changes, nanoseconds a second (nta-CommonDrift), and what it changes by the square of the seconds. */
     val feederDriftNs: Double?,
+    val feederDriftVariationNs: Double?,
+    /** The delay both ways from that point on to the ground station, ms (k-Mac): 0 where the point is there. */
+    val beyondMs: Int,
     /** How much later the phone's uplink is scheduled, ms (k-Offset). */
     val offsetMs: Int?,
     /** How long the phone may use this position, s (ul-SyncValidityDuration). */
     val validS: Int?,
 ) {
     /**
-     * As of [moment]: a modem reads this once for some minutes, and the satellite moves on. For as long as it may be used,
-     * a geostationary one's orbit for an hour: little disturbs it.
+     * As of [moment]: a modem reads this once for some minutes, and the satellite moves on. What can't be told any more is
+     * null, not what it was. The Earth's gravity alone leaves a geostationary satellite 3 km off after half a day and a low
+     * one 4 km after a quarter of an hour; its ground station's delay, whose place nobody tells, holds for less.
      */
     fun asOf(moment: Long): ServingSatellite {
         val passed = (moment - at) / 1_000.0
         if (passed <= 0) return this
         val valid = (validS ?: SHORTEST_VALID_S).toDouble()
-        val steady = if (orbit?.kind == "GEO") maxOf(valid, HOUR_S) else valid
+        val still = orbit?.kind == "GEO"
+        val feeder = passed <= if (still) maxOf(valid, HOUR_S) else valid
+        val drift = feederDriftNs ?: 0.0
+        val variation = feederDriftVariationNs ?: 0.0
         return copy(
-            orbit = orbit?.after(minOf(passed, steady)),
-            feederMs = feederMs?.let { it + (feederDriftNs ?: 0.0) * minOf(passed, valid) / 1e6 },
+            orbit = orbit?.takeIf { passed <= if (still) HALF_DAY_S else maxOf(valid, QUARTER_S) }?.after(passed),
+            feederMs = feederMs?.takeIf { feeder }?.let { it + (drift + variation * passed) * passed / 1e6 },
+            feederDriftNs = feederDriftNs?.takeIf { feeder }?.let { it + 2 * variation * passed },
         )
     }
 
-    /** The way between the satellite and that point, for a satellite that only passes on its ground station, metres. */
-    val feederM: Double? get() = feederMs?.let { it / 2_000 * SatelliteOrbit.LIGHT_M_S }
+    /** From a phone [distance] metres from the satellite to the ground station and back, ms. */
+    fun roundTripMs(distance: Double): Double? = feederMs?.let { 2_000 * distance / SatelliteOrbit.LIGHT_M_S + it + beyondMs }
+
+    /** The way between the satellite and the reference point, metres; null where that is the satellite. */
+    val feederM: Double? get() = feederMs?.takeIf { it > 0 }?.let { it / 2_000 * SatelliteOrbit.LIGHT_M_S }
 
     /** How fast that way grows, m/s. */
     val feederRecedingMs: Double? get() = feederDriftNs?.let { it / 2e9 * SatelliteOrbit.LIGHT_M_S }
 
     private companion object {
         const val SHORTEST_VALID_S = 5
+        const val QUARTER_S = 900.0
         const val HOUR_S = 3_600.0
+        const val HALF_DAY_S = 43_200.0
     }
 }
 
@@ -102,16 +118,20 @@ class NbiotCellTracker(private val decode: (L3Message) -> AsnNode?) {
             )
         }
         tree.find("servingSatelliteInfo-r17")?.let { told ->
+            val orbit = SatelliteOrbit.ofStateVectors(
+                listOf("X", "Y", "Z").mapNotNull { told.number("position$it-r17") },
+                listOf("X", "Y", "Z").mapNotNull { told.number("velocityV$it-r17") },
+            )
+            // What a cell leaves out is 0. An anonymous copy of a log has a 0 too, but no place beside it.
+            val common = (told.number("nta-Common-r17") ?: 0).takeIf { it > 0 || orbit != null }
             out = out.copy(
                 satellite = ServingSatellite(
                     at = at,
-                    orbit = SatelliteOrbit.ofStateVectors(
-                        listOf("X", "Y", "Z").mapNotNull { told.number("position$it-r17") },
-                        listOf("X", "Y", "Z").mapNotNull { told.number("velocityV$it-r17") },
-                    ),
-                    // 0 where the point is the satellite itself, and in an anonymous copy of a log.
-                    feederMs = told.number("nta-Common-r17")?.takeIf { it > 0 }?.let { it * NTA_STEP_MS },
-                    feederDriftNs = told.number("nta-CommonDrift-r17")?.takeIf { (told.number("nta-Common-r17") ?: 0) > 0 }?.let { it * NTA_DRIFT_STEP_NS },
+                    orbit = orbit,
+                    feederMs = common?.let { it * NTA_STEP_MS },
+                    feederDriftNs = common?.let { (told.number("nta-CommonDrift-r17") ?: 0) * NTA_DRIFT_STEP_NS },
+                    feederDriftVariationNs = common?.let { (told.number("nta-CommonDriftVariation-r17") ?: 0) * NTA_DRIFT_VARIATION_STEP_NS },
+                    beyondMs = told.number("k-Mac-r17")?.toInt() ?: 0,
                     offsetMs = told.number("k-Offset-r17")?.toInt(),
                     validS = told.counted("ul-SyncValidityDuration-r17"),
                 ),
@@ -136,6 +156,9 @@ class NbiotCellTracker(private val decode: (L3Message) -> AsnNode?) {
 
         /** nta-CommonDrift's step: 0.2 ns a second. */
         private const val NTA_DRIFT_STEP_NS = 0.2
+
+        /** nta-CommonDriftVariation's step: 0.02 ns a second squared. */
+        private const val NTA_DRIFT_VARIATION_STEP_NS = 0.02
 
         /**
          * Of one cell's [messages] (BCCH-DL-SCH-NB, in order), those that tell what the last of them left known: its

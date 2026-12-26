@@ -50,8 +50,8 @@ class NtnMetricsLog(private val read: () -> String? = { RootShell.run(COMMAND, 5
                 }
             }
         }
-        // Never another cell's, also where an answer came after the SIM had left.
-        return found?.takeIf { it.at >= since }?.let { item(it, now) }
+        // Never another cell's, also where an answer came after the SIM had left; nor one of before the clock was set back.
+        return found?.takeIf { it.at in since..now + 1_000 }?.let { item(it, now) }
     }
 
     companion object {
@@ -61,8 +61,9 @@ class NtnMetricsLog(private val read: () -> String? = { RootShell.run(COMMAND, 5
         private const val SELDOM_MS = 60_000L
         private const val SILENT_MS = 180_000L
 
-        /** Absent from a line. */
+        /** Absent from a line, in 16 bits and in 32. */
         internal const val NONE = Short.MAX_VALUE.toInt()
+        internal const val NONE_32 = Int.MAX_VALUE
 
         private val LINE = Regex("""^\s*(\d+)\.(\d{3}).*Modem-NTN-Metrics: (\{.*\})""")
 
@@ -76,26 +77,25 @@ class NtnMetricsLog(private val read: () -> String? = { RootShell.run(COMMAND, 5
                 (seconds.toLongOrNull() ?: return@mapNotNull null) * 1000 + millis.toLong(),
                 field("earfcn")?.takeIf { it > 0 } ?: return@mapNotNull null,
                 level("rsrp"), level("rsrq"), level("rssi"), field("sinr")?.takeIf { it in -50..50 },
-                field("frequency_offset")?.takeIf { it in -LARGEST..LARGEST },
+                field("frequency_offset"),
                 listOf("mib_read_success_cnt", "mib_crc_failure_cnt", "sib1_read_success_cnt", "sib1_crc_failure_cnt").mapNotNull(::field)
                     .takeIf { it.size == 4 }?.let { NbiotReads(it[0], it[1], it[2], it[3]) },
             )
         }.lastOrNull { it.at >= since }
 
-        /** What fits an item's 16 bits beside [NONE]. */
-        private const val LARGEST = 32_000
-
         /**
-         * For the round ([SdmDecode.ntnMetricsKey]): the EARFCN in 32 bits, then in 16 each RSRP, RSRQ, RSSI and SINR,
-         * the frequency offset and the four counts of [NbiotReads]. A last 1 keeps
-         * zeros before it. The first items ended with the SINR.
+         * For the round ([SdmDecode.ntnMetricsKey]): the EARFCN in 32 bits, in 16 each RSRP, RSRQ, RSSI and SINR, then in
+         * 32 the frequency offset and the four counts of [NbiotReads]. A last 1 keeps zeros before it. The first items
+         * ended with the SINR.
          */
         internal fun item(metrics: Metrics, now: Long): SdmItem {
-            val halves = intArrayOf(metrics.earfcn and 0xFFFF, metrics.earfcn ushr 16) +
-                listOf(metrics.rsrp, metrics.rsrq, metrics.rssi, metrics.sinr, metrics.frequencyOffset).map { it ?: NONE } +
-                (metrics.reads?.run { listOf(mib, mibFailed, sib1, sib1Failed) } ?: List(4) { null }).map { it?.coerceIn(0, LARGEST) ?: NONE }
+            val levels = listOf(metrics.rsrp, metrics.rsrq, metrics.rssi, metrics.sinr).map { it ?: NONE }
+            val counts = listOf(metrics.frequencyOffset) + (metrics.reads?.run { listOf(mib, mibFailed, sib1, sib1Failed) } ?: List(4) { null })
+            val bytes = little(metrics.earfcn, 4) + levels.flatMap { little(it, 2) } + counts.flatMap { little(it ?: NONE_32, 4) } + 1.toByte()
             val age = (now - metrics.at).coerceIn(0, Int.MAX_VALUE.toLong()).toInt()
-            return SdmItem(age, ByteArray(2 * halves.size) { (halves[it / 2] ushr (8 * (it % 2))).toByte() } + 1)
+            return SdmItem(age, bytes.toByteArray())
         }
+
+        private fun little(value: Int, size: Int): List<Byte> = List(size) { (value ushr (8 * it)).toByte() }
     }
 }

@@ -51,6 +51,26 @@ class NtnMetricsLogTest {
         assertNull(metrics.item(start + 6_500, start + 8_000))
     }
 
+    /** After an hour on a cell; the zeros at an item's end stay too. */
+    @Test
+    fun largeCountsStayWhole() {
+        fun bytes(broken: Int) = SdmDecode.Bytes(NtnMetricsLog.item(NtnMetricsLog.Metrics(0, 229_362, -139, -23, -116, -15, -48_000, NbiotReads(4, broken, 4, 0)), 0).bytes)
+        assertEquals(33, bytes(0).size)
+        assertEquals(listOf(-48_000, 4, 132_001, 4, 0), bytes(132_001).run { listOf(12, 16, 20, 24, 28).map(::u32) })
+    }
+
+    /** What was told before the clock went back two minutes is not of now. */
+    @Test
+    fun aClockSetBackForgetsTheLast() {
+        var log = line("1798192490.000", -130, -3)
+        val metrics = NtnMetricsLog({ log }, { it() })
+        val start = 1_798_192_290_000L
+        assertNotNull(metrics.item(start, start + 201_000))
+        log = ""
+        assertNull(metrics.item(start, start + 81_000))
+        assertNull(metrics.item(start, start + 141_000))
+    }
+
     @Test
     fun aSilentServiceIsAskedSeldom() {
         var reads = 0

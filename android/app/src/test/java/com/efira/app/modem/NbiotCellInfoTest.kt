@@ -5,7 +5,7 @@ import com.efira.app.modem.qc.L3
 import com.efira.app.modem.qc.L3Message
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -137,10 +137,55 @@ class NbiotCellInfoTest {
         val later = told.asOf(told.at + 120_000)
         assertEquals(told.orbit!!.z + 120 * told.orbit!!.vz, later.orbit!!.z, 1_000.0)
         assertEquals(told.feederM!! + 120 * told.feederRecedingMs!!, later.feederM!!, 1.0)
-        // The ground station's delay is told for four minutes, the orbit is good for longer; and neither for ever.
-        assertEquals(told.asOf(told.at + 240_000).feederMs, told.asOf(told.at + 900_000).feederMs)
-        assertNotEquals(told.asOf(told.at + 240_000).orbit, told.asOf(told.at + 900_000).orbit)
-        assertEquals(told.asOf(told.at + 3_600_000), told.asOf(told.at + 90_000_000))
+        // Both of the same moment, also after the four minutes the phone may use them; and none for ever.
+        val quarter = told.asOf(told.at + 900_000)
+        assertEquals(told.feederM!! + 900 * told.feederRecedingMs!!, quarter.feederM!!, 1.0)
+        assertEquals(told.orbit!!.after(900.0), quarter.orbit)
+        val hours = told.asOf(told.at + 7_200_000)
+        assertEquals(told.orbit!!.after(7_200.0), hours.orbit)
+        assertNull(hours.feederMs ?: hours.feederRecedingMs ?: hours.roundTripMs(38_000_000.0))
+        assertNull(told.asOf(told.at + 43_201_000).orbit)
+        assertEquals(550, told.asOf(told.at + 90_000_000).offsetMs)
+    }
+
+    private fun satellite(sib31: String): ServingSatellite {
+        val tracker = NbiotCellTracker(decoder::decode)
+        for (block in listOf(sib1, sib31)) tracker.on(broadcast(block))
+        return tracker.snapshot().getValue(1).satellite!!
+    }
+
+    /** The made-up satellites of the next three are from a review. This low one's delay changes by the square of the time. */
+    @Test
+    fun aLowSatellitesDelayBends() {
+        val told = satellite("002146c0800000251e7f680000003514800020000e078155ff97a71010c80000")
+        assertEquals("LEO", told.orbit!!.kind)
+        assertEquals(0.0, told.feederRecedingMs!!, 0.0)
+        val later = told.asOf(told.at + 8_000)
+        assertEquals(1_918.7, later.feederM!! - told.feederM!!, 0.1)
+        assertEquals(479.7, later.feederRecedingMs!!, 0.1)
+        // Told for ten seconds; where it is can be told for a quarter of an hour.
+        assertNull(told.asOf(told.at + 11_000).feederM)
+        assertNotNull(told.asOf(told.at + 899_000).orbit)
+        assertNull(told.asOf(told.at + 901_000).orbit)
+    }
+
+    /** The network may count from a point on the way to the ground station: the round trip has the rest too. */
+    @Test
+    fun theReferencePointMayBeOnTheWay() {
+        val told = satellite("00214682f9b369657c2577d28829ffd88004dfb77d7700060023f44c38000000")
+        assertEquals(57, told.beyondMs)
+        assertEquals(29_979_200.0, told.feederM!!, 100.0)
+        assertEquals(256.85 + 200 + 57, told.roundTripMs(38_500_000.0)!!, 0.1)
+    }
+
+    /** Or from the satellite itself: no way to show, and the rest is all the way down. */
+    @Test
+    fun theReferencePointMayBeTheSatellite() {
+        val told = satellite("00214682f9b369657c2577d28829ffd88004dfb77c000001ff97f44d00000000")
+        assertEquals(0.0, told.feederMs!!, 0.0)
+        assertEquals(257, told.beyondMs)
+        assertNull(told.feederM)
+        assertEquals(256.85 + 257, told.roundTripMs(38_500_000.0)!!, 0.1)
     }
 
     @Test
