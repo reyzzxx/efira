@@ -4,10 +4,13 @@ import android.content.Context
 import android.os.Looper
 import android.os.OutcomeReceiver
 import android.os.SystemClock
+import java.io.File
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.function.Consumer
 import kotlin.concurrent.thread
 import kotlin.system.exitProcess
@@ -21,40 +24,61 @@ import kotlin.system.exitProcess
  *
  * Never the emergency mode: a session that is or becomes a real emergency one is not touched.
  *
- *   on <seconds>   on, then off; exits with 0 only when the mode is off again
+ *   on <seconds>   on, then off
  *   off            off, in case the process above was killed
+ *
+ * It exits with 0 when nothing is left to do, with [IN_VAIN] when the mode did not end, and with anything else when it
+ * was killed. Every way has its limit, also where Android gives no answer.
  */
 object SatelliteDemoRoot {
     private val direct = Executor { it.run() }
 
     @JvmStatic
     fun main(arguments: Array<String>) {
+        val seconds = if (arguments.firstOrNull() == "on") arguments[1].toLong() else 0
+        thread(isDaemon = true, name = "limit") {
+            Thread.sleep(seconds * 1_000 + SWITCH_MS + OFF_MS + SPARE_MS)
+            Runtime.getRuntime().halt(TOO_LONG)
+        }
+        stayAwake()
         @Suppress("DEPRECATION")
         Looper.prepareMainLooper()
         // On the main thread: Android sets up its handlers on the thread that asks for the context.
         val satellite = try {
             Satellites(systemContext())
         } catch (failure: Throwable) {
-            say("error: ${reason(failure)}")
-            exitProcess(1)
+            finish("error: ${reason(failure)}")
         }
         thread(name = "demo") {
-            val done = try {
-                if (arguments.firstOrNull() == "on") session(satellite, arguments[1].toLong()) else switchOff(satellite)
-            } catch (failure: Throwable) {
-                say("error: ${reason(failure)}")
-                false
-            }
-            exitProcess(if (done) 0 else 1)
+            finish(
+                try {
+                    if (seconds > 0) session(satellite, seconds) else switchOff(satellite, mayComeOn = true)
+                } catch (failure: Throwable) {
+                    "$STILL_ON${reason(failure)}."
+                },
+            )
         }
         Looper.loop()
     }
 
-    private fun session(satellite: Satellites, seconds: Long): Boolean {
-        if (satellite.isOn() != false) {
-            // Someone else's session, perhaps a real one: neither used nor ended.
-            say("error: satellite mode is already on, or Android does not say")
-            return true
+    /** Says how it ended and leaves. */
+    private fun finish(end: String): Nothing {
+        say(end)
+        runCatching { File("/sys/power/wake_unlock").writeText(WAKE_LOCK) }
+        exitProcess(if (end.startsWith(STILL_ON)) IN_VAIN else 0)
+    }
+
+    /** Asleep, a phone stops the clock that ends the demo. The kernel lets go by itself after ten minutes. */
+    private fun stayAwake() {
+        runCatching { File("/sys/power/wake_lock").writeText("$WAKE_LOCK ${TimeUnit.MINUTES.toNanos(10)}") }
+    }
+
+    private fun session(satellite: Satellites, seconds: Long): String {
+        when (satellite.isOn()) {
+            false -> Unit
+            // Someone else's session, perhaps a real one, or a demo that could not be ended: only the user can tell.
+            true -> return if (satellite.isEmergency() == false) "${STILL_ON}Satellite mode was on already." else EMERGENCY
+            null -> return "error: Android does not say whether satellite mode is on"
         }
         val end = SystemClock.elapsedRealtime() + seconds * 1_000
         val stop = CountDownLatch(1)
@@ -62,55 +86,52 @@ object SatelliteDemoRoot {
             runCatching { System.`in`.read() }
             stop.countDown()
         }
+        val switchOn = satellite.demo()
+        if (stop.count == 0L) return OFF
         val result = try {
-            satellite.demoOn()
+            switchOn()
         } catch (failure: Throwable) {
             say("error: ${reason(failure)}")
             return switchOff(satellite)
         }
         if (result == SUCCESS) {
             say("on")
-            stop.await(end - SystemClock.elapsedRealtime(), TimeUnit.MILLISECONDS)
+            // Looks at the clock now and then: this wait's own stops while the phone sleeps.
+            while (SystemClock.elapsedRealtime() < end) if (stop.await(1, TimeUnit.SECONDS)) break
         } else {
             say("error: Android refused (${result ?: "no answer"})")
         }
         say("stopping")
-        // Without an answer the mode may still come on: it is ended even if it isn't on yet.
-        return switchOff(satellite, late = result == null)
+        return switchOff(satellite, mayComeOn = result == null)
     }
 
-    /** Ends the mode and makes sure of it; [late]: it may still come on, so it is asked to end first and watched a while. */
-    private fun switchOff(satellite: Satellites, late: Boolean = false): Boolean {
-        if (late) {
-            satellite.off()
-            val until = SystemClock.elapsedRealtime() + LATE_MS
-            while (satellite.isOn() == false && SystemClock.elapsedRealtime() < until) Thread.sleep(500)
+    /**
+     * Ends the mode and makes sure of it. [mayComeOn]: a switching on may be under way, for which Android takes up to three
+     * minutes. It says "not on" all the while, and refuses to switch off or does so only at the end: what counts then
+     * is that it has switched off, or that the time is over.
+     */
+    private fun switchOff(satellite: Satellites, mayComeOn: Boolean = false): String {
+        val until = SystemClock.elapsedRealtime() + OFF_MS
+        while (true) {
+            val late = SystemClock.elapsedRealtime() >= until
+            if ((!mayComeOn || late) && satellite.isOn() == false) return OFF
+            if (late) return "${STILL_ON}Satellite mode did not end."
+            when (satellite.isEmergency()) {
+                true -> return EMERGENCY
+                false -> if (satellite.off() == SUCCESS && satellite.isOn() == false) return OFF
+                // Perhaps a real one: asked again, unless it is known for a demo.
+                null -> if (satellite.isDemo() == true) satellite.off()
+            }
+            Thread.sleep(AGAIN_MS)
         }
-        repeat(OFF_TRIES) {
-            if (satellite.isOn() == false) {
-                say("off")
-                return true
-            }
-            if (satellite.isEmergency() == true) {
-                say("error: this is an emergency session now, it stays on")
-                return true
-            }
-            satellite.off()
-            if (satellite.isOn() == false) {
-                say("off")
-                return true
-            }
-            Thread.sleep(OFF_AGAIN_MS)
-        }
-        say("error: satellite mode did not end")
-        return false
     }
 
     /** android.telephony.satellite.SatelliteManager, whose switches are not in the SDK. */
     private class Satellites(context: Context) {
         private val manager: Any = context.getSystemService("satellite") ?: error("this phone has no satellite service")
 
-        fun demoOn(): Int? {
+        /** Asks for the demo when called; null when Android gives no answer. */
+        fun demo(): () -> Int? {
             val builder = Class.forName("$PACKAGE.EnableRequestAttributes\$Builder")
             val wanted = builder.getConstructor(Boolean::class.java).newInstance(true)
             builder.getMethod("setDemoMode", Boolean::class.java).invoke(wanted, true)
@@ -118,44 +139,62 @@ object SatelliteDemoRoot {
             val request = builder.getMethod("build").invoke(wanted)!!
             // Read back: nothing but a demo may ever be asked for.
             check(request.says("isDemoMode") && !request.says("isEmergencyMode")) { "not a demo request" }
-            return ask(request)
+            return { switch(request) }
         }
 
-        fun off(): Int? {
+        /** Null when Android gives no answer or fails. */
+        fun off(): Int? = runCatching {
             val builder = Class.forName("$PACKAGE.EnableRequestAttributes\$Builder")
-            return ask(builder.getMethod("build").invoke(builder.getConstructor(Boolean::class.java).newInstance(false))!!)
-        }
+            switch(builder.getMethod("build").invoke(builder.getConstructor(Boolean::class.java).newInstance(false))!!)
+        }.getOrNull()
 
         /** Null when Android gives no answer. */
         fun isOn(): Boolean? = tell("requestIsEnabled")
 
         fun isEmergency(): Boolean? = tell("requestIsEmergencyModeEnabled")
 
+        fun isDemo(): Boolean? = tell("requestIsDemoModeEnabled")
+
         private fun Any.says(name: String): Boolean = javaClass.getMethod(name).invoke(this) as Boolean
 
-        private fun ask(request: Any): Int? {
-            val answer = CompletableFuture<Int>()
+        private fun switch(request: Any): Int? = answer(SWITCH_MS) { answer ->
             manager.javaClass.getMethod("requestEnabled", request.javaClass, Executor::class.java, Consumer::class.java)
                 .invoke(manager, request, direct, Consumer<Int> { answer.complete(it) })
-            return answer.within(SWITCH_MS)
         }
 
-        private fun tell(question: String): Boolean? {
-            val answer = CompletableFuture<Boolean?>()
-            val receiver = object : OutcomeReceiver<Boolean, Throwable> {
-                override fun onResult(result: Boolean) {
-                    answer.complete(result)
-                }
+        private fun tell(question: String): Boolean? = runCatching {
+            answer<Boolean>(ASK_MS) { answer ->
+                val receiver = object : OutcomeReceiver<Boolean, Throwable> {
+                    override fun onResult(result: Boolean) {
+                        answer.complete(result)
+                    }
 
-                override fun onError(error: Throwable) {
-                    answer.complete(null)
+                    override fun onError(error: Throwable) {
+                        answer.completeExceptionally(error)
+                    }
+                }
+                manager.javaClass.getMethod(question, Executor::class.java, OutcomeReceiver::class.java).invoke(manager, direct, receiver)
+            }
+        }.getOrNull()
+
+        /** The answer to [question], null when none comes in [ms]. On a thread of its own: the asking itself may hang. */
+        private fun <T : Any> answer(ms: Long, question: (CompletableFuture<T>) -> Unit): T? {
+            val answer = CompletableFuture<T>()
+            thread(isDaemon = true, name = "question") {
+                try {
+                    question(answer)
+                } catch (failure: Throwable) {
+                    answer.completeExceptionally(failure)
                 }
             }
-            manager.javaClass.getMethod(question, Executor::class.java, OutcomeReceiver::class.java).invoke(manager, direct, receiver)
-            return answer.within(ASK_MS)
+            return try {
+                answer.get(ms, TimeUnit.MILLISECONDS)
+            } catch (_: TimeoutException) {
+                null
+            } catch (failure: ExecutionException) {
+                throw failure.cause ?: failure
+            }
         }
-
-        private fun <T> CompletableFuture<T>.within(ms: Long): T? = runCatching { get(ms, TimeUnit.MILLISECONDS) }.getOrNull()
     }
 
     /** A context for system services, in a process that is no app. */
@@ -182,10 +221,23 @@ object SatelliteDemoRoot {
     /** SatelliteManager.SATELLITE_RESULT_SUCCESS. */
     private const val SUCCESS = 0
 
+    /** Exit codes: the mode did not end; it took longer than anything here may. */
+    const val IN_VAIN = 3
+    private const val TOO_LONG = 4
+
+    /** What it says at its end; [STILL_ON] and why. */
+    private const val OFF = "off"
+    private const val STILL_ON = "still on: "
+    private const val EMERGENCY = "error: This is an emergency session, or Android does not say: it stays on."
+
+    private const val WAKE_LOCK = "efira-satellite-demo"
+
     /** Switching took 5 s on a Pixel 9 with Android 17. */
     private const val SWITCH_MS = 40_000L
     private const val ASK_MS = 5_000L
-    private const val LATE_MS = 10_000L
-    private const val OFF_TRIES = 6
-    private const val OFF_AGAIN_MS = 3_000L
+
+    /** Longer than Android waits for its satellite modem (180 s). */
+    private const val OFF_MS = 200_000L
+    private const val AGAIN_MS = 1_500L
+    private const val SPARE_MS = 90_000L
 }

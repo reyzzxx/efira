@@ -95,6 +95,7 @@
     <string name="sat_demo_start">Start</string>
     <string name="sat_demo_cancel">Cancel</string>
     <string name="sat_demo_stop">Stop</string>
+    <string name="sat_demo_off">Switch off</string>
     <string name="sat_demo_dismiss">OK</string>
     <string name="sat_demo_starting">Satellite demo: switching on…</string>
     <string name="sat_demo_on">Satellite demo: %1$d s left. Your SIM is off.</string>

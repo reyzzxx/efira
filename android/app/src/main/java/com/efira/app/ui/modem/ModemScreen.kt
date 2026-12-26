@@ -853,7 +853,8 @@ private fun ModemPage(
                         // Also above the notice cards, so they move as the panel comes and goes.
                         // CoversFade
                         Column(Modifier.fillMaxWidth().weight(1f).graphicsLayer { alpha = columns.fade.value }.coversFade { columns.fade.value }.then(simFade.content).staleLook { staleness.value }.roomAbove { if (columns.panelBeside) 0 else head.panelHeight }.emptyTap(pageTap)) {
-                            if (liveState.source == SourceKind.SHANNON) SatelliteDemoBar(services.modem.satelliteDemo)
+                            // Whatever is read meanwhile: it has the demo's Stop.
+                            SatelliteDemoBar(services.modem.satelliteDemo)
                             when {
                                 state.blocked == Blocked.PERMISSION -> Notice {
                                     CardMessage(stringResource(R.string.modem_permission_title), stringResource(R.string.modem_permission_text))

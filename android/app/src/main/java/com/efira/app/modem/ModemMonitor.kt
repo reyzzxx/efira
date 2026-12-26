@@ -1911,6 +1911,7 @@ class ModemMonitor(
     fun halt(): Job? {
         halted.value = true
         serving = false
+        satelliteDemo.stop()
         shannon.shutdown()
         shannonForcing.shutdown()
         mediatek.shutdown()
@@ -1954,7 +1955,12 @@ class ModemMonitor(
     val recording: StateFlow<Boolean> get() = servingState
 
     /** The satellite modem's demo mode, run by the app. */
-    val satelliteDemo by lazy { SatelliteDemo(context, scope) { state.value.sims.any { sim -> sim.primary?.let { !Satellite.cellIs(it.cell) } == true } } }
+    val satelliteDemo by lazy {
+        SatelliteDemo(context, scope) { since ->
+            val seen = state.value.takeIf { it.takenAt >= since }?.sims.orEmpty()
+            seen.filter { !it.sim.limited && it.primary?.let { cell -> !Satellite.cellIs(cell.cell) } == true }.map { it.sim.subscriptionId }.toSet()
+        }
+    }
 
     /**
      * A fresh app start, not a return under the running service: a new log begins (the process can outlive the app).
