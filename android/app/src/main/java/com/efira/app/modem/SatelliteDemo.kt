@@ -20,8 +20,8 @@ import kotlinx.coroutines.launch
 class SatelliteDemo(
     private val context: Context,
     private val scope: CoroutineScope,
-    /** The subscriptions registered in a network on the ground, by a reading not older than that moment (ms). */
-    private val onGround: (since: Long) -> Set<Int>,
+    /** The subscriptions registered in a network on the ground; null without a reading since that moment (ms). */
+    private val onGround: (since: Long) -> Set<Int>?,
 ) {
     sealed interface State {
         data object Off : State
@@ -52,7 +52,7 @@ class SatelliteDemo(
     private var before = emptySet<Int>()
 
     fun start() = begin(State.Starting) {
-        before = onGround(0)
+        before = onGround(0).orEmpty()
         if (context.getSystemService(AudioManager::class.java).mode != AudioManager.MODE_NORMAL) return@begin State.Failed("Not during a call.")
         if (RootShell.ask() != RootAccess.GRANTED) return@begin State.Failed("This needs root.")
         // Where the first helper is killed, a second one ends the mode; not where the first has tried it in vain.
@@ -90,7 +90,8 @@ class SatelliteDemo(
             val failure = try {
                 work()
             } catch (failure: Exception) {
-                State.Failed(failure.message ?: failure.javaClass.simpleName)
+                // Without a helper that ran, only a mode that was on before may be on.
+                State.Failed(failure.message ?: failure.javaClass.simpleName, stillOn = first == State.Stopping || process != null)
             }
             synchronized(this@SatelliteDemo) { process = null }
             if (failure != null) now.value = failure else awaitNetwork()
@@ -106,35 +107,42 @@ class SatelliteDemo(
             ProcessBuilder("su", "-c", environment + command).redirectErrorStream(true).start().also { process = it }
         }
         var failure: State.Failed? = null
-        var off = false
+        var done = false
         running.inputStream.bufferedReader().forEachLine { line ->
             ModemJournal.event("Satellite demo", line)
             when {
                 line == "on" -> synchronized(this) { if (!stopped) now.value = State.On(end) }
                 line == "stopping" -> now.value = State.Stopping
-                line == "off" -> {
-                    off = true
-                    // A second helper did what the first one couldn't.
-                    if (failure?.stillOn == true) failure = null
-                }
+                line == SatelliteDemoRoot.DONE -> done = true
+                // A second helper did what the first one couldn't.
+                line == "off" -> if (failure?.stillOn == true) failure = null
                 line.startsWith("error: ") -> failure = State.Failed(line.removePrefix("error: "))
                 line.startsWith("still on: ") -> failure = State.Failed("${line.removePrefix("still on: ")} $STILL_ON", stillOn = true)
             }
         }
         running.waitFor()
-        return failure ?: if (off) null else SILENT
+        // Whatever it said before: without its end, nobody has made sure that the mode is off.
+        return if (done) failure else SILENT
     }
 
     private suspend fun awaitNetwork() {
         val since = System.currentTimeMillis()
         now.value = State.Returning
         val until = SystemClock.elapsedRealtime() + RETURN_MS
+        var read = false
         while (SystemClock.elapsedRealtime() < until) {
             delay(1_000)
-            if (onGround(since).containsAll(before)) {
+            val there = onGround(since) ?: continue
+            read = true
+            if (there.containsAll(before)) {
                 now.value = State.Off
                 return
             }
+        }
+        // Efira was left meanwhile: nothing was read, so nothing is known.
+        if (!read) {
+            now.value = State.Off
+            return
         }
         now.value = State.Failed("Your SIM is not back on its network yet. Turn airplane mode on and off; if that doesn't help, restart the phone.")
     }

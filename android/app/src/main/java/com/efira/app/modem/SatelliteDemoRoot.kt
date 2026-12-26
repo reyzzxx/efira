@@ -47,7 +47,8 @@ object SatelliteDemoRoot {
         val satellite = try {
             Satellites(systemContext())
         } catch (failure: Throwable) {
-            finish("error: ${reason(failure)}")
+            // Before a start nothing is on; asked to end one, it may be.
+            finish(if (seconds > 0) "error: ${reason(failure)}" else "$STILL_ON${reason(failure)}.")
         }
         thread(name = "demo") {
             finish(
@@ -61,9 +62,10 @@ object SatelliteDemoRoot {
         Looper.loop()
     }
 
-    /** Says how it ended and leaves. */
+    /** Says how it ended, and that this is the end, and leaves. */
     private fun finish(end: String): Nothing {
         say(end)
+        say(DONE)
         runCatching { File("/sys/power/wake_unlock").writeText(WAKE_LOCK) }
         exitProcess(if (end.startsWith(STILL_ON)) IN_VAIN else 0)
     }
@@ -107,22 +109,28 @@ object SatelliteDemoRoot {
 
     /**
      * Ends the mode and makes sure of it. [mayComeOn]: a switching on may be under way, for which Android takes up to three
-     * minutes. It says "not on" all the while, and refuses to switch off or does so only at the end: what counts then
-     * is that it has switched off, or that the time is over.
+     * minutes. It says "not on" all the while. Asked to switch off, it refuses, or finds nothing to do where the switching
+     * on hasn't got that far: only a while of "off" and nothing coming tells that it is over.
      */
     private fun switchOff(satellite: Satellites, mayComeOn: Boolean = false): String {
         val until = SystemClock.elapsedRealtime() + OFF_MS
+        var pending = mayComeOn
+        var offSince: Long? = null
         while (true) {
-            val late = SystemClock.elapsedRealtime() >= until
-            if ((!mayComeOn || late) && satellite.isOn() == false) return OFF
-            if (late) return "${STILL_ON}Satellite mode did not end."
+            val now = SystemClock.elapsedRealtime()
+            val on = satellite.isOn()
+            // It came: nothing more is under way.
+            if (on == true) pending = false
+            if (on == false && (!pending || now >= until || offSince?.let { now - it >= CALM_MS } == true)) return OFF
+            if (now >= until) return "${STILL_ON}Satellite mode did not end."
             when (satellite.isEmergency()) {
                 true -> return EMERGENCY
-                false -> if (satellite.off() == SUCCESS && satellite.isOn() == false) return OFF
+                false -> offSince = if (satellite.off() == SUCCESS) offSince ?: now else null
                 // Perhaps a real one: asked again, unless it is known for a demo.
                 null -> if (satellite.isDemo() == true) satellite.off()
             }
-            Thread.sleep(AGAIN_MS)
+            // Once it was on, the next look tells.
+            if (pending || satellite.isOn() != false) Thread.sleep(AGAIN_MS)
         }
     }
 
@@ -227,6 +235,7 @@ object SatelliteDemoRoot {
 
     /** What it says at its end; [STILL_ON] and why. */
     private const val OFF = "off"
+    const val DONE = "done"
     private const val STILL_ON = "still on: "
     private const val EMERGENCY = "error: This is an emergency session, or Android does not say: it stays on."
 
@@ -239,5 +248,8 @@ object SatelliteDemoRoot {
     /** Longer than Android waits for its satellite modem (180 s). */
     private const val OFF_MS = 200_000L
     private const val AGAIN_MS = 1_500L
+
+    /** Before it switches on, Android asks its services whether it may, which nothing here can see. */
+    private const val CALM_MS = 60_000L
     private const val SPARE_MS = 90_000L
 }
