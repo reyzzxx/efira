@@ -1956,9 +1956,14 @@ class ModemMonitor(
 
     /** The satellite modem's demo mode, run by the app. */
     val satelliteDemo by lazy {
-        SatelliteDemo(context, scope) { since ->
-            state.value.takeIf { it.takenAt >= since }?.sims?.filter { !it.sim.limited && it.primary?.let { cell -> !Satellite.cellIs(cell.cell) } == true }?.map { it.sim.subscriptionId }?.toSet()
-        }
+        SatelliteDemo(
+            context, scope,
+            onGround = { since ->
+                val sims = state.value.takeIf { it.takenAt >= since }?.sims
+                sims?.filter { !it.sim.limited && it.primary?.let { cell -> !Satellite.cellIs(cell.cell) } == true }?.map { it.sim.subscriptionId }?.toSet()
+            },
+            left = { halted.value },
+        )
     }
 
     /**

@@ -22,6 +22,8 @@ class SatelliteDemo(
     private val scope: CoroutineScope,
     /** The subscriptions registered in a network on the ground; null without a reading since that moment (ms). */
     private val onGround: (since: Long) -> Set<Int>?,
+    /** Whether the app was left, so nothing is read any more. */
+    private val left: () -> Boolean,
 ) {
     sealed interface State {
         data object Off : State
@@ -130,20 +132,12 @@ class SatelliteDemo(
         val since = System.currentTimeMillis()
         now.value = State.Returning
         val until = SystemClock.elapsedRealtime() + RETURN_MS
-        var read = false
         while (SystemClock.elapsedRealtime() < until) {
             delay(1_000)
-            val there = onGround(since) ?: continue
-            read = true
-            if (there.containsAll(before)) {
+            if (left() || onGround(since)?.containsAll(before) == true) {
                 now.value = State.Off
                 return
             }
-        }
-        // Efira was left meanwhile: nothing was read, so nothing is known.
-        if (!read) {
-            now.value = State.Off
-            return
         }
         now.value = State.Failed("Your SIM is not back on its network yet. Turn airplane mode on and off; if that doesn't help, restart the phone.")
     }

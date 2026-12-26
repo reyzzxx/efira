@@ -217,8 +217,10 @@ internal fun NbiotDedicatedPage(
     AnimatedVisibility(visible = cell?.satellite != null, enter = nbEnter, exit = nbExit) {
         val told = cell?.satellite ?: return@AnimatedVisibility
         val satellite = history.lastOrNull()?.let { told.asOf(it.at) } ?: told
-        // The last reading may still be of the cell before: its channel is not this satellite's. Qualcomm's may lack the ID.
-        val own = sim.primary?.cell?.takeIf { it.cellId == null || it.cellId == cell.cellId }
+        // The last reading may still be of the cell before: its channel is not this satellite's. Without a cell ID, as
+        // Qualcomm's may be, one after the broadcast is this cell's.
+        val readAt = history.lastOrNull()?.at ?: 0
+        val own = sim.primary?.cell?.takeIf { if (it.cellId == null) readAt >= told.at else it.cellId == cell.cellId }
         Column {
             Spacer(Modifier.height(10.dp))
             SatelliteCard(satellite, own?.run { band ?: arfcn?.let(::satelliteBandForEarfcn) }, own?.arfcn?.let(::lteDownlinkMhz), place)

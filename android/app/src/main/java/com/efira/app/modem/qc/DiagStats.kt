@@ -617,7 +617,10 @@ data class NbiotRach(
     val passed: Boolean?,
 )
 
-/** How often the modem read an NB-IoT cell's MIB and SIB1, and how often what it received was broken; counted by the modem. */
+/**
+ * How often the modem read an NB-IoT cell's MIB and SIB1, and how often what it received was broken. The modem counts on
+ * from one stay to the next.
+ */
 data class NbiotReads(val mib: Int, val mibFailed: Int, val sib1: Int, val sib1Failed: Int)
 
 /** NB-IoT (Cat-NB1/NB2) serving cell, measurements, scheduling, data and random access (Qualcomm 0xB240..0xB250). */

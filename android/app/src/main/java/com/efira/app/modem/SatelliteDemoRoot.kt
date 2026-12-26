@@ -38,7 +38,7 @@ object SatelliteDemoRoot {
     fun main(arguments: Array<String>) {
         val seconds = if (arguments.firstOrNull() == "on") arguments[1].toLong() else 0
         thread(isDaemon = true, name = "limit") {
-            Thread.sleep(seconds * 1_000 + SWITCH_MS + OFF_MS + SPARE_MS)
+            Thread.sleep(seconds * 1_000 + SWITCH_MS + COMING_MS + OFF_MS + SPARE_MS)
             Runtime.getRuntime().halt(TOO_LONG)
         }
         stayAwake()
@@ -71,9 +71,9 @@ object SatelliteDemoRoot {
         exitProcess(if (end.startsWith(STILL_ON)) IN_VAIN else 0)
     }
 
-    /** Asleep, a phone stops the clock that ends the demo. The kernel lets go by itself after ten minutes. */
+    /** Asleep, a phone stops the clock that ends the demo. The kernel lets go by itself after 25 minutes. */
     private fun stayAwake() {
-        runCatching { File("/sys/power/wake_lock").writeText("$WAKE_LOCK ${TimeUnit.MINUTES.toNanos(10)}") }
+        runCatching { File("/sys/power/wake_lock").writeText("$WAKE_LOCK ${TimeUnit.MINUTES.toNanos(25)}") }
     }
 
     private fun session(satellite: Satellites, seconds: Long, activity: String?): String {
@@ -118,13 +118,20 @@ object SatelliteDemoRoot {
         thread(isDaemon = true, name = "guide") {
             runCatching {
                 val tasks = context.getSystemService(ActivityManager::class.java)
+                /** Whether the guide lies over [activity]; null while it is not in front. */
+                fun guideOverApp(): Boolean? {
+                    @Suppress("DEPRECATION")
+                    val front = tasks.getRunningTasks(2).mapNotNull { it.topActivity?.className }
+                    if (front.firstOrNull()?.contains("pointingui", ignoreCase = true) != true) return null
+                    return front.getOrNull(1)?.let(activity::endsWith) == true
+                }
                 val until = SystemClock.elapsedRealtime() + GUIDE_MS
                 while (SystemClock.elapsedRealtime() < until && !stop.await(300, TimeUnit.MILLISECONDS)) {
-                    @Suppress("DEPRECATION")
-                    val top = tasks.getRunningTasks(1).firstOrNull()?.topActivity?.className ?: continue
-                    if (!top.contains("pointingui", ignoreCase = true)) continue
+                    val overApp = guideOverApp() ?: continue
+                    // Over another app: the user went there meanwhile and is not called back.
+                    if (!overApp) break
                     // It has to be there before it can make itself small.
-                    if (stop.await(500, TimeUnit.MILLISECONDS)) break
+                    if (stop.await(500, TimeUnit.MILLISECONDS) || guideOverApp() != true) break
                     ProcessBuilder("am", "start", "-n", activity).redirectErrorStream(true).start().inputStream.readBytes()
                     break
                 }
@@ -133,24 +140,33 @@ object SatelliteDemoRoot {
     }
 
     /**
-     * Ends the mode and makes sure of it. [mayComeOn]: a switching on may be under way, for which Android takes up to three
+     * Ends the mode and makes sure of it. [mayComeOn]: a switching on may be under way, for which Android takes some
      * minutes. It says "not on" all the while. Asked to switch off, it refuses, or finds nothing to do where the switching
-     * on hasn't got that far: only a while of "off" and nothing coming tells that it is over.
+     * on hasn't got that far: only "off" twice, with a while of nothing coming between, tells that it is over. That while is
+     * only watched: a real emergency session is not known as one until it is on, and must be able to get there.
      */
     private fun switchOff(satellite: Satellites, mayComeOn: Boolean = false): String {
-        val until = SystemClock.elapsedRealtime() + OFF_MS
+        var until = SystemClock.elapsedRealtime() + if (mayComeOn) COMING_MS else OFF_MS
         var pending = mayComeOn
         var offSince: Long? = null
         while (true) {
             val now = SystemClock.elapsedRealtime()
             val on = satellite.isOn()
             // It came: nothing more is under way.
-            if (on == true) pending = false
-            if (on == false && (!pending || now >= until || offSince?.let { now - it >= CALM_MS } == true)) return OFF
+            if (on == true && pending) {
+                pending = false
+                until = now + OFF_MS
+            }
+            if (on == false && (!pending || now >= until)) return OFF
             if (now >= until) return "${STILL_ON}Satellite mode did not end."
-            when (satellite.isEmergency()) {
+            val calm = if (on == false) offSince?.let { now - it } else null
+            if (calm == null || calm >= CALM_MS) when (satellite.isEmergency()) {
                 true -> return EMERGENCY
-                false -> offSince = if (satellite.off() == SUCCESS) offSince ?: now else null
+                false -> {
+                    val off = satellite.off() == SUCCESS
+                    if (off && calm != null) return OFF
+                    offSince = if (off) SystemClock.elapsedRealtime() else null
+                }
                 // Perhaps a real one: asked again, unless it is known for a demo.
                 null -> if (satellite.isDemo() == true) satellite.off()
             }
@@ -275,9 +291,13 @@ object SatelliteDemoRoot {
 
     /** Longer than Android waits for its satellite modem (180 s). */
     private const val OFF_MS = 200_000L
-    private const val AGAIN_MS = 1_500L
 
-    /** Before it switches on, Android asks its services whether it may, which nothing here can see. */
-    private const val CALM_MS = 60_000L
+    /**
+     * Before it switches on, Android looks where the phone is and tells the modem its channels, which nothing here can
+     * see: up to 180 s each. [CALM_MS] is longer than both, [COMING_MS] than both and the switching on after them.
+     */
+    private const val CALM_MS = 370_000L
+    private const val COMING_MS = 700_000L
+    private const val AGAIN_MS = 1_500L
     private const val SPARE_MS = 90_000L
 }
