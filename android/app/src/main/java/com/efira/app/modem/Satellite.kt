@@ -71,10 +71,14 @@ object Satellite {
 
     /**
      * Geostationary satellites with NTN cells, by LTE band and place in degrees east: their cells broadcast where they
-     * are, not what they are called.
+     * are, not what they are called. The places are those a Pixel 9 looks for Skylo's cells at
+     * (/vendor/etc/telephony/satellite_access_config.json); one alone was heard.
      */
     private val GEOSTATIONARY = listOf(
         Triple(256, 10.25, "EchoStar XXI"), // Europe, S band; heard under Skylo's 901-98
+        Triple(255, -101.3, "SkyTerra-1"), // USA and Canada; the rest are L band
+        Triple(255, -98.0, "Inmarsat-4 F3"), // Hawaii, Puerto Rico, Alaska
+        Triple(255, 143.5, "Inmarsat-4 F2"), // Australia
     )
 
     /** The name of the geostationary satellite at [orbit] with cells on [band]; null for one not listed. */
