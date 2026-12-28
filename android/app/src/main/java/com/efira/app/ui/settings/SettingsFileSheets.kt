@@ -479,7 +479,7 @@ private val CUSTOMIZATION_AREAS: List<Pair<Int, Set<String>>> = listOf(
     R.string.customize_pages to setOf("modemNamesSide", "modemDensePages", "modemTitleVoice", "modemTitleGps", "modemChartLine", "modemChartFill", "modemChartSpan"),
     R.string.customize_colours to setOf("modemHighlights", "modemLegends") + HighlightPlace.entries.map { it.key },
     R.string.customize_lists to setOf("modemListOrder", "modemSignallingHints", "modemSignallingHeaders", "modemSignallingFollow", "modemMessagePane", "modemMessageBytes", "modemSignallingHidden", "modemSignallingTemplates"),
-    R.string.page_order_title to setOf("modemPageOrder"),
+    R.string.page_order_title to setOf("modemPageOrder", "modemPagesHidden"),
     R.string.settings_file_area_size to setOf("modemScale", "modemMessageZoom"),
 )
 

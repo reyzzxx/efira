@@ -53,6 +53,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
@@ -61,6 +62,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -73,6 +75,7 @@ import com.efira.app.EfiraApp
 import com.efira.app.modem.SourceKind
 import com.efira.app.ui.components.GlassModalSheet
 import com.efira.app.ui.components.AppIcon
+import com.efira.app.ui.components.pressable
 import com.efira.app.ui.statistics.Hairline
 import com.efira.app.ui.theme.AppType
 import com.efira.app.ui.theme.appColors
@@ -80,8 +83,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
-/** The page set on screen, plus the source, L1 flag and pages left out that decide which pages a set has. */
-internal data class PageOrderShown(val set: PageSet, val source: SourceKind?, val l1: Boolean, val without: Set<ModemPage> = emptySet(), val signalling: Boolean = false, val accessed: Boolean = false)
+/** The page set on screen, plus the source, L1 flag and pages left out that decide which pages a set has; [offered] can be opened now. */
+internal data class PageOrderShown(val set: PageSet, val source: SourceKind?, val l1: Boolean, val without: Set<ModemPage> = emptySet(), val signalling: Boolean = false, val accessed: Boolean = false, val offered: List<ModemPage> = emptyList())
 
 private val ROW = 44.dp
 
@@ -94,9 +97,12 @@ private class Lifted(val page: ModemPage, order: List<ModemPage>, top: Float) {
     var top by mutableFloatStateOf(top)
 }
 
-/** Reorders the pager's pages. Each mode keeps its own order, as each has its own pages. */
+/**
+ * The pager's pages: a tap opens one ([onOpen]), the grip reorders, the eye hides. Each mode keeps its own order and hidden
+ * pages, as each has its own pages; only those of the mode on screen can be opened.
+ */
 @Composable
-internal fun PageOrderSheet(visible: Boolean, onDismiss: () -> Unit, services: EfiraApp.Services, shown: PageOrderShown?, onScreen: ModemPage) {
+internal fun PageOrderSheet(visible: Boolean, onDismiss: () -> Unit, services: EfiraApp.Services, shown: PageOrderShown?, onScreen: ModemPage, onOpen: (ModemPage) -> Unit) {
     val colors = appColors
     // Keeps the set while the sheet folds away, in case the pager is gone (no service, another section).
     val kept = remember { arrayOfNulls<PageOrderShown>(1) }
@@ -104,6 +110,8 @@ internal fun PageOrderSheet(visible: Boolean, onDismiss: () -> Unit, services: E
     val at = shown ?: kept[0] ?: return
     val text by services.settings.modemPageOrder.state.collectAsStateWithLifecycle()
     val orders = remember(text) { PageOrders.parse(text) }
+    val hiddenText by services.settings.modemPagesHidden.state.collectAsStateWithLifecycle()
+    val allHidden = remember(hiddenText) { PageOrders.parse(hiddenText) }
     // Resets to the mode on screen once the sheet has closed.
     var picked by remember { mutableStateOf<PageSet?>(null) }
     LaunchedEffect(visible) {
@@ -115,12 +123,22 @@ internal fun PageOrderSheet(visible: Boolean, onDismiss: () -> Unit, services: E
     val set = picked ?: at.set
     val default = remember(at.source, at.l1, at.without, at.signalling, set) { defaultPages(at.source, set, at.l1, at.signalling) - at.without }
     val saved = ordered(default, orders.of(set))
+    // As saved, with pages this phone lacks now: they stay hidden for when they come.
+    val hidden = allHidden.of(set).orEmpty()
+    val inPager = withoutHidden(saved, hidden)
+    val away = saved - inPager.toSet()
     fun save(order: List<ModemPage>?) = services.settings.modemPageOrder.set(orders.with(set, order, default).encode())
+    fun hide(pages: List<ModemPage>) = services.settings.modemPagesHidden.set(allHidden.with(set, pages, emptyList()).encode())
+    // Null for another mode's pages: they are not in the pager.
+    val offered = at.offered.takeIf { set == at.set }
 
     GlassModalSheet(visible, onDismiss, cornerRadius = 14.dp) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp, bottom = 8.dp).height(40.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(stringResource(R.string.page_order_title), style = AppType.base.copy(fontWeight = FontWeight(500)), color = colors.foreground, maxLines = 1, modifier = Modifier.weight(1f))
-            if (saved != default) SheetIcon(R.drawable.ic_undo, stringResource(R.string.customize_reset)) { save(null) }
+            if (saved != default || away.isNotEmpty()) SheetIcon(R.drawable.ic_undo, stringResource(R.string.customize_reset)) {
+                save(null)
+                hide(emptyList())
+            }
         }
         if (at.set != PageSet.PLAIN) {
             // The gap after each pill folds with it, so a pill leaving slides the rest over without a jump.
@@ -137,18 +155,29 @@ internal fun PageOrderSheet(visible: Boolean, onDismiss: () -> Unit, services: E
             }
         }
         Hairline(colors.border)
+        if (offered != null && inPager.any { it !in offered }) Text(
+            stringResource(R.string.page_order_unserved), style = AppType.xs, color = colors.mutedForeground,
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp),
+        )
         Column(Modifier.weight(1f, fill = false).animateContentSize(tween(220))) {
             key(set) {
-                OrderList(saved, { pageTitle(it, set, at.source, at.accessed) }, onScreen.takeIf { set == at.set }, ::save)
+                OrderList(
+                    inPager, away, { pageTitle(it, set, at.source, at.accessed) }, onScreen.takeIf { set == at.set }, offered,
+                    onOrder = { save(rearranged(saved, it)) }, onHide = { hide(hidden + it) }, onShow = { hide(hidden - it) }, onOpen = onOpen,
+                )
             }
         }
     }
 }
 
-/** A drag-to-reorder list; the order is saved on release, and a row held near an edge scrolls the list. */
+/**
+ * A drag-to-reorder list; the order is saved on release, and a row held near an edge scrolls the list. The [away] pages,
+ * hidden, follow under a heading. Pages not in [offered] can't be opened: greyed, unless null (another mode's).
+ */
 @Composable
 private fun androidx.compose.foundation.layout.ColumnScope.OrderList(
-    saved: List<ModemPage>, title: (ModemPage) -> String, current: ModemPage?, onOrder: (List<ModemPage>) -> Unit,
+    saved: List<ModemPage>, away: List<ModemPage>, title: (ModemPage) -> String, current: ModemPage?, offered: List<ModemPage>?,
+    onOrder: (List<ModemPage>) -> Unit, onHide: (ModemPage) -> Unit, onShow: (ModemPage) -> Unit, onOpen: (ModemPage) -> Unit,
 ) {
     val colors = appColors
     val density = LocalDensity.current
@@ -167,6 +196,12 @@ private fun androidx.compose.foundation.layout.ColumnScope.OrderList(
     val currentList by rememberUpdatedState(list)
     val currentSaved by rememberUpdatedState(saved)
     val currentOnOrder by rememberUpdatedState(onOrder)
+    val currentOffered by rememberUpdatedState(offered)
+    val currentOnOpen by rememberUpdatedState(onOpen)
+
+    fun open(page: ModemPage) {
+        if (currentOffered?.contains(page) == true) currentOnOpen(page)
+    }
 
     // The lifted row takes the slot its middle is over.
     fun settle(drag: Lifted) {
@@ -236,6 +271,8 @@ private fun androidx.compose.foundation.layout.ColumnScope.OrderList(
     val up = stringResource(R.string.page_order_up)
     val down = stringResource(R.string.page_order_down)
     val grip = stringResource(R.string.page_order_drag)
+    val hide = stringResource(R.string.page_order_hide)
+    val show = stringResource(R.string.page_order_show)
     Column(Modifier.weight(1f, fill = false).onSizeChanged { viewport = it.height }.verticalScroll(scroll, enabled = lifted == null)) {
         Box(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 12.dp).height(ROW * list.size)) {
             list.forEachIndexed { index, page ->
@@ -247,6 +284,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.OrderList(
                     }
                     val lift by animateFloatAsState(if (held) 1f else 0f, if (held) tween(120) else tween(220), label = "lift")
                     val on = page == current
+                    val opens = offered?.contains(page) == true
                     Row(
                         Modifier
                             .zIndex(if (held) 2f else if (lift > 0f) 1f else 0f)
@@ -263,17 +301,24 @@ private fun androidx.compose.foundation.layout.ColumnScope.OrderList(
                                 clip = false
                             }
                             .background(colors.card.copy(alpha = lift), RoundedCornerShape(12.dp))
-                            // The grip drags at once, the rest of the row after a long press. One detector for both,
-                            // so they never compete for the same pointer.
+                            // The grip drags at once, the rest of the row after a long press; a tap opens the page. One
+                            // detector for all, so they never compete for the same pointer. The eye has its own.
                             .pointerInput(page) {
                                 val gripPx = ROW.toPx()
                                 awaitEachGesture {
                                     val down = awaitFirstDown(requireUnconsumed = false)
-                                    val start = if (down.position.x >= size.width - gripPx) {
+                                    // Consumed: the touch stopped the list's fling.
+                                    val stopped = down.isConsumed
+                                    val fromEnd = size.width - down.position.x
+                                    val start = (if (fromEnd <= gripPx) {
                                         awaitTouchSlopOrCancellation(down.id) { change, _ -> change.consume() }
+                                    } else if (fromEnd <= gripPx * 2) {
+                                        null
                                     } else {
-                                        awaitLongPressOrCancellation(down.id)
-                                    } ?: return@awaitEachGesture
+                                        val held = awaitLongPressOrCancellation(down.id)
+                                        if (held == null && !stopped && currentEvent.changes.any { it.id == down.id && it.changedToUp() }) open(page)
+                                        held
+                                    }) ?: return@awaitEachGesture
                                     lift(page)
                                     follow(start, start.position.y - down.position.y)
                                     drag(start.id) { follow(it, it.positionChange().y) }
@@ -281,6 +326,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.OrderList(
                                 }
                             }
                             .semantics {
+                                if (opens) onClick { open(page); true }
                                 customActions = listOf(
                                     CustomAccessibilityAction(up) { move(page, -1); true },
                                     CustomAccessibilityAction(down) { move(page, 1); true },
@@ -301,8 +347,10 @@ private fun androidx.compose.foundation.layout.ColumnScope.OrderList(
                         Spacer(Modifier.width(12.dp))
                         Text(
                             title(page), style = if (on) AppType.smMedium else AppType.sm, color = colors.foreground,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).alpha(if (offered == null || opens) 1f else 0.4f),
                         )
+                        // One page always stays.
+                        Eye(R.drawable.ic_view, hide, enabled = list.size > 1) { onHide(page) }
                         Box(Modifier.size(ROW), contentAlignment = Alignment.Center) {
                             AppIcon(
                                 R.drawable.ic_drag, Modifier.alpha(0.6f + 0.4f * lift), tint = if (held) colors.foreground else colors.mutedForeground,
@@ -313,5 +361,36 @@ private fun androidx.compose.foundation.layout.ColumnScope.OrderList(
                 }
             }
         }
+        if (away.isNotEmpty()) {
+            Text(stringResource(R.string.page_order_hidden), style = AppType.xs, color = colors.mutedForeground, modifier = Modifier.padding(start = 16.dp, bottom = 4.dp))
+            for (page in away) key(page) {
+                // A tap brings the page back and opens it, if it can be opened now; the eye only brings it back.
+                Row(
+                    Modifier.fillMaxWidth().height(ROW).padding(horizontal = 8.dp)
+                        .pressable({
+                            onShow(page)
+                            open(page)
+                        }, shape = RoundedCornerShape(12.dp))
+                        .padding(start = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        title(page), style = AppType.sm, color = colors.mutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(start = 36.dp).weight(1f),
+                    )
+                    Eye(R.drawable.ic_view_off, show) { onShow(page) }
+                    Spacer(Modifier.width(ROW))
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+    }
+}
+
+/** Hides a page or brings it back. */
+@Composable
+private fun Eye(icon: Int, description: String, enabled: Boolean = true, onClick: () -> Unit) {
+    Box(Modifier.size(ROW).pressable(onClick, enabled = enabled, shape = CircleShape, pressedScale = 0.9f), contentAlignment = Alignment.Center) {
+        AppIcon(icon, Modifier.alpha(if (enabled) 0.8f else 0.25f), tint = appColors.mutedForeground, size = 18.dp, description = description)
     }
 }
