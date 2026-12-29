@@ -21,7 +21,8 @@ import javax.net.SocketFactory
  * An iPerf 2 client, send only (as iperf 2.0.12, which lacks `--reverse`): `iperf -c host -p port -t seconds
  * -P streams [-u] [-b bitrate] [-l length]`. iPerf 2 has no control connection. Over TCP the phone's own byte count is
  * the result (iperf's client reports the same). Over UDP it sends numbered datagrams, ends with a negative number, and
- * the server's report (bytes received, jitter, losses) is the result.
+ * the server's report (bytes received, jitter, losses) is the result; without one of every
+ * stream it is what the phone sent.
  */
 class Iperf2(
     private val sockets: SocketFactory,
@@ -37,7 +38,7 @@ class Iperf2(
     private val bindUdp: (DatagramSocket) -> Unit = {},
 ) {
     private val rate = if (udp && bitrate <= 0) Iperf3.DEFAULT_UDP_BITRATE else bitrate
-    private val block = if (udp) length.coerceIn(UDP_HEAD + CLIENT_HEAD, Iperf3.MAX_UDP_LENGTH) else TCP_BLOCK
+    private val block = if (udp) length.coerceIn(MIN_UDP_LENGTH, Iperf3.MAX_UDP_LENGTH) else TCP_BLOCK
 
     suspend fun run(onTick: (Double, Float) -> Unit): Iperf3Result = withContext(Dispatchers.IO) {
         val addresses = resolve(host).ifEmpty { throw IOException("cannot resolve $host") }
@@ -87,14 +88,16 @@ class Iperf2(
             for (worker in workers) worker.join(if (udp) FIN_WAIT_MS else 2000)
             val durationMs = (ended - started) / 1_000_000
             val sent = counted.get()
-            if (udp && reports.isNotEmpty()) {
-                val bytes = reports.sumOf { it.bytes }
-                val serverMs = reports.maxOf { it.seconds } * 1000
+            // What the server says, if it says it of every stream; the sum of some is neither what arrived nor what was sent.
+            val told = synchronized(reports) { reports.toList() }.takeIf { udp && it.size == streams }
+            if (told != null) {
+                val bytes = told.sumOf { it.bytes }
+                val serverMs = told.maxOf { it.seconds } * 1000
                 val ms = if (serverMs > 0) serverMs else durationMs.toDouble()
                 Iperf3Result(
                     if (ms > 0) bytes * 8_000.0 / ms else 0.0, bytes, durationMs,
-                    jitterMs = reports.map { it.jitterMs }.average(), lost = reports.sumOf { it.lost },
-                    packets = reports.sumOf { it.datagrams }, outOfOrder = reports.sumOf { it.outOfOrder },
+                    jitterMs = told.map { it.jitterMs }.average(), lost = told.sumOf { it.lost },
+                    packets = told.sumOf { it.datagrams }, outOfOrder = told.sumOf { it.outOfOrder },
                 )
             } else {
                 Iperf3Result(if (durationMs > 0) sent * 8_000.0 / durationMs else 0.0, sent, durationMs)
@@ -147,13 +150,14 @@ class Iperf2(
         val head = ByteBuffer.wrap(payload)
         val packet = DatagramPacket(payload, block)
         val start = System.nanoTime()
+        val clock = Iperf3.SendClock()
         var sent = 0L
         var number = 0
         fun stamp(id: Int) {
-            val now = System.currentTimeMillis()
+            val now = clock.micros()
             head.putInt(0, id)
-            head.putInt(4, (now / 1000).toInt())
-            head.putInt(8, ((now % 1000) * 1000).toInt())
+            head.putInt(4, (now / 1_000_000).toInt())
+            head.putInt(8, (now % 1_000_000).toInt())
         }
         try {
             while (!stop.get() && System.nanoTime() < end) {
@@ -201,6 +205,8 @@ class Iperf2(
         private const val UDP_HEAD = 16
         /** flags, threads, port, buffer length, window/bandwidth, amount. */
         private const val CLIENT_HEAD = 24
+        /** Both headers go in every datagram. */
+        const val MIN_UDP_LENGTH = UDP_HEAD + CLIENT_HEAD
         private const val CONNECT_TIMEOUT_MS = 8_000
         private const val TICK_MS = 200L
         private const val FIN_STEP_MS = 250

@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
 import android.telephony.SubscriptionManager
 import com.efira.app.modem.ModemJournal
 import com.efira.app.modem.ModemMonitor
@@ -244,6 +245,9 @@ data class ScriptStep(
         if (together) put("together", true)
     }
 
+    /** The shortest datagram the step can send. */
+    val datagramLeast: Int get() = if (kind == StepKind.IPERF && version == 2) Iperf2.MIN_UDP_LENGTH else Iperf3.MIN_UDP_LENGTH
+
     /** Clamps values to the editor's ranges (a pasted script may contain anything). */
     fun sane(depth: Int = 0): ScriptStep = copy(
         seconds = seconds.coerceIn(if (kind == StepKind.HTTP_GET || kind == StepKind.FTP_DOWNLOAD || kind == StepKind.ANSWER) 0 else 1, MAX_SECONDS),
@@ -257,7 +261,7 @@ data class ScriptStep(
         port = port.coerceIn(1, 65535),
         count = count.coerceIn(1, MAX_PINGS),
         intervalMs = intervalMs.coerceIn(200, 60_000),
-        size = if (kind == StepKind.PING) size.coerceIn(0, 65_000) else size.coerceIn(Iperf3.MIN_UDP_LENGTH, Iperf3.MAX_UDP_LENGTH),
+        size = if (kind == StepKind.PING) size.coerceIn(0, 65_000) else size.coerceIn(datagramLeast, Iperf3.MAX_UDP_LENGTH),
         timeoutMs = timeoutMs.coerceIn(100, 60_000),
         kbps = kbps.coerceIn(0, MAX_KBPS),
         version = if (version == 2) 2 else 3,
@@ -916,9 +920,10 @@ class Scripts(
     }
 
     private suspend fun countdown(key: String, ms: Long) {
-        val from = System.currentTimeMillis()
+        // Not the wall clock: set back meanwhile (the network's time), the wait would last that much longer.
+        val from = SystemClock.elapsedRealtime()
         while (true) {
-            val gone = System.currentTimeMillis() - from
+            val gone = SystemClock.elapsedRealtime() - from
             if (gone >= ms) break
             updateActive(key) { it.copy(progress = gone.toFloat() / ms) }
             delay(minOf(250L, ms - gone))

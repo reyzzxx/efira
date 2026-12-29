@@ -1028,7 +1028,8 @@ private fun IperfEditor(step: ScriptStep, save: (ScriptStep) -> Unit) {
                     ChoicePill(step.version == version, if (version == 3) "iPerf3" else "iPerf 2", {
                         val before = if (step.version == 2) Iperf2.DEFAULT_PORT else Iperf3.DEFAULT_PORT
                         val after = if (version == 2) Iperf2.DEFAULT_PORT else Iperf3.DEFAULT_PORT
-                        save(step.copy(version = version, port = if (step.port == before) after else step.port))
+                        val changed = step.copy(version = version, port = if (step.port == before) after else step.port)
+                        save(changed.copy(size = maxOf(changed.size, changed.datagramLeast)))
                     })
                 }
             }
@@ -1057,7 +1058,7 @@ private fun IperfEditor(step: ScriptStep, save: (ScriptStep) -> Unit) {
         SettingsRow(stringResource(R.string.script_bitrate), trailing = {
             MbitBox(step.kbps, { save(step.copy(kbps = it)) }, placeholder = if (step.udp) "1" else stringResource(R.string.script_bitrate_none))
         })
-        if (step.udp) SettingsRow(stringResource(R.string.script_datagram), trailing = { NumberBox(step.size, Iperf3.MIN_UDP_LENGTH..Iperf3.MAX_UDP_LENGTH, { save(step.copy(size = it)) }) })
+        if (step.udp) SettingsRow(stringResource(R.string.script_datagram), trailing = { NumberBox(step.size, step.datagramLeast..Iperf3.MAX_UDP_LENGTH, { save(step.copy(size = it)) }) })
     }
 }
 
