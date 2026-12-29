@@ -38,6 +38,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 
@@ -393,17 +394,34 @@ internal class PixelLogSource(private val context: Context, private val scope: C
 internal object SbuffMessages {
     /** One round of figures at the most: only the messages are wanted. */
     private const val RATE_MS = 3_600_000L
-    private const val PATIENCE_S = 60L
+    private const val PATIENCE_MS = 60_000L
 
-    fun read(reader: File, file: File, number: () -> Long): List<QcLogRaw> {
+    /** [patienceMs]: how long the reader may take for the whole file; it is ended then, and an IOException says so. */
+    fun read(reader: File, file: File, number: () -> Long, patienceMs: Long = PATIENCE_MS): List<QcLogRaw> {
         val process = ProcessBuilder(reader.path, "--rate", RATE_MS.toString(), "sdm:${file.path}").redirectError(File("/dev/null")).start()
+        // Its output is read to the end below, however long that takes: only its own end, or this, ends that.
+        val late = AtomicBoolean()
+        val watch = thread(name = "sdm-reader-watch", isDaemon = true) {
+            runCatching {
+                if (!process.waitFor(patienceMs, TimeUnit.MILLISECONDS)) {
+                    late.set(true)
+                    process.destroyForcibly()
+                }
+            }
+        }
         try {
             process.outputStream.close()
-            val out = process.inputStream.bufferedReader().useLines { of(it, number) }
-            if (!process.waitFor(PATIENCE_S, TimeUnit.SECONDS)) throw IOException("the log file was not read in time")
+            // Ended while it is read from, the stream may fail or just end: which it was is said by [late].
+            val out = runCatching { process.inputStream.bufferedReader().useLines { of(it, number) } }.onFailure { process.destroy() }
+            process.waitFor()
+            // It says so before it goes.
+            watch.join()
+            if (late.get()) throw IOException("the log file was not read in time")
+            val messages = out.getOrThrow()
             if (process.exitValue() != 0) throw IOException("the log file could not be read (${process.exitValue()})")
-            return out
+            return messages
         } finally {
+            watch.interrupt()
             process.destroy()
         }
     }

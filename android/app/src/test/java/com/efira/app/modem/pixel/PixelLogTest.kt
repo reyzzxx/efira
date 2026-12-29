@@ -106,6 +106,29 @@ class PixelLogTest {
         assertEquals(listOf(null, "RACH problem · -101 dBm", null), told.map { it.detail })
     }
 
+    /** A program in the reader's place that does as [script] says. */
+    private fun reader(script: String) = folder.newFile().apply {
+        writeText("#!/bin/sh\n$script\n")
+        setExecutable(true)
+    }
+
+    @Test
+    fun `a reader that hangs is ended in time`() {
+        val file = folder.newFile()
+        val clock = """echo 'L {"clock":{"t":1000,"k":1}}'"""
+        assertEquals(1, SbuffMessages.read(reader(clock), file, { 1L }).size)
+        fun failure(script: String): String {
+            val began = System.nanoTime()
+            val told = runCatching { SbuffMessages.read(reader(script), file, { 1L }, patienceMs = 500) }.exceptionOrNull()!!.message!!
+            assertTrue((System.nanoTime() - began) / 1_000_000_000 < 10)
+            return told
+        }
+        // It holds its output open, with something said and without.
+        assertEquals("the log file was not read in time", failure("$clock\nexec sleep 30"))
+        assertEquals("the log file was not read in time", failure("exec sleep 30"))
+        assertEquals("the log file could not be read (3)", failure("exit 3"))
+    }
+
     @Test
     fun `an event the app has no name for, and one without its arguments`() {
         fun event(token: Int, text: String) = PixelEvents.Event(1, token, text)

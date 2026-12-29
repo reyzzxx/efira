@@ -143,9 +143,13 @@ static int rebuild(const uint8_t *pkt, int len) {
     return payload + 16;
 }
 
-/* Where the first of three .sdm records in a row starts in [b, b + n); −1 when none. */
+/* How far sdm_start() looks, and what has to be in the buffer for it to be sure: the three records too. */
+#define SDM_LOOK 65536
+#define SDM_SURE (SDM_LOOK + 3 * 65540)
+
+/* Where the first of three .sdm records in a row starts in the first SDM_LOOK bytes of [b, b + n); −1 when none. */
 static long sdm_start(const uint8_t *b, long n) {
-    for (long p = 0; p + 4 <= n && p < 65536; p++) {
+    for (long p = 0; p + 4 <= n && p < SDM_LOOK; p++) {
         long at = p;
         int good = 0;
         while (good < 3 && at + 4 <= n) {
@@ -159,6 +163,22 @@ static long sdm_start(const uint8_t *b, long n) {
     return -1;
 }
 
+/* Moves [pos] on to the next record found in [buf, buf + have); 0 when there is none yet. What was looked through is
+ * skipped even so, once enough is here to be sure, or there is no [more]: waiting for more instead fills the buffer, and the
+ * rest of the file is then never read. */
+static int sdm_step(const uint8_t *buf, size_t have, size_t *pos, int more) {
+    while (*pos < have) {
+        size_t left = have - *pos;
+        long s = sdm_start(buf + *pos, (long)left);
+        if (s < 0 && more && left < SDM_SURE) return 0;
+        size_t skip = s >= 0 ? (size_t)s : left > SDM_LOOK + 4 ? SDM_LOOK : left;
+        bad += (long)skip;
+        *pos += skip;
+        if (s >= 0) return 1;
+    }
+    return 0;
+}
+
 static int read_parts(on_frame each) {
     static uint8_t buf[1 << 21];
     long long base = 0;
@@ -167,27 +187,22 @@ static int read_parts(on_frame each) {
         if (!in) { fprintf(stderr, "cannot read %s\n", parts[k].path); return -1; }
         size_t have = 0, pos = 0;
         long long consumed = 0;   /* bytes of the file before buf[0] */
-        int started = !parts[k].sdm;
+        int in_step = !parts[k].sdm;
         for (;;) {
             size_t got = fread(buf + have, 1, sizeof buf - have, in);
             have += got;
             done_bytes += (long long)got;
             pos = 0;
-            if (!started) {
-                long s = sdm_start(buf, (long)have);
-                if (s < 0 && got > 0 && have < sizeof buf) continue;
-                if (s < 0) { bad += (long)have; pos = have; } else { bad += s; pos = (size_t)s; started = 1; }
-            }
-            while (started && pos < have) {
+            if (!in_step) in_step = sdm_step(buf, have, &pos, got > 0);
+            while (in_step && pos < have) {
                 if (parts[k].sdm) {
                     if (have - pos < 2) break;
                     int len = buf[pos] | buf[pos + 1] << 8;
                     if (len < 17 || (have - pos >= 4 && (buf[pos + 2] | buf[pos + 3] << 8) != 0x7f39)) {
                         /* lost step: look for the next record */
-                        long s = sdm_start(buf + pos + 1, (long)(have - pos - 1));
-                        if (s < 0) { if (got == 0) { bad += (long)(have - pos); pos = have; } break; }
-                        bad += s + 1;
-                        pos += (size_t)s + 1;
+                        pos++;
+                        bad++;
+                        in_step = sdm_step(buf, have, &pos, got > 0);
                         continue;
                     }
                     if (have - pos < (size_t)len + 2) break;
@@ -345,6 +360,7 @@ static void run_frame(const uint8_t *f, int n, long long wall, long long offset)
     progress(nmarks || anchor_from_end ? 0.3 : 0, nmarks || anchor_from_end ? 0.7 : 1);
 }
 
+#ifndef SDM_READ_TEST /* test/sdm_read_test.c has its own */
 int main(int argc, char **argv) {
     const char *idx = NULL;
     long long end = 0;
@@ -403,3 +419,4 @@ int main(int argc, char **argv) {
     fprintf(stderr, "P 1.000\n");
     return 0;
 }
+#endif
