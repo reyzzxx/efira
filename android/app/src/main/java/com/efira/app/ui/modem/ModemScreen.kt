@@ -2943,7 +2943,11 @@ private fun LteHeadCompact(head: LteHeadValues) {
 /** The NR head: the NR leg's in NSA, the serving cell's in SA. */
 @Composable
 private fun NrLegHead(sim: ResolvedSim, leg: RadioCell, anchor: RadioCell) {
-    val carrier = sim.sim.diag?.nr?.let { legs -> legs.firstOrNull { it.pcell != false } ?: legs.firstOrNull() }
+    // An SCell alone among the carriers has nothing to say of the primary cell.
+    val carrier = sim.sim.diag?.nr?.let { legs ->
+        legs.firstOrNull { it.pcell != false }
+            ?: legs.firstOrNull { it.pci == leg.pci && leg.arfcn != null && leg.arfcn.toLong() in listOf(it.arfcn, it.dlArfcn) }
+    }
     // The BWP comes from the modem or its RRC ([parted]); Android alone has none, so the row keeps four columns, or five
     // matching the weights below. The frequency ("3749,76 MHz", ~90 dp in ~80) overflows into the gaps at full size instead of
     // shrinking; its neighbours are short.

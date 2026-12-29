@@ -101,6 +101,50 @@ class MtkPlacesTest {
         assertEquals(none, places.named(cell(Rat.LTE, 6200, 6)))
     }
 
+    /** A 2G cell identity is unique in its location area alone: the next area's cell of the same number is another cell. */
+    @Test
+    fun aGsmCellIdentityIsUsedAgainInTheNextArea() {
+        val places = Nas()
+        places.told(rac(active = 2, tech = 1, area = 100, cellId = 20_254))
+        assertEquals("001 01 100 20254", places.named(cell(Rat.GSM, 71, null)))
+        places.told(rac(active = 2, tech = 1, area = 200, cellId = 20_254))
+        assertEquals("001 01 200 20254", places.named(cell(Rat.GSM, 85, null)))
+        // The old cell's identity still does not pass to the new one, nor where the modem named that cell itself.
+        assertEquals(none, places.named(cell(Rat.GSM, 90, null)))
+        places.named(cell(Rat.GSM, 60, null, id = 7).copy(tac = 200))
+        places.told(rac(active = 2, tech = 1, area = 200, cellId = 7))
+        assertEquals(none, places.named(cell(Rat.GSM, 61, null)))
+    }
+
+    /** Android names the cell without its area: NAS, late with a change, does not name the next one after it. */
+    @Test
+    fun aGsmCellNamedWithoutItsAreaIsStillThatCell() {
+        val places = Nas()
+        places.told(rac(active = 2, tech = 1, area = 100, cellId = 20_254))
+        assertEquals("001 01 100 20254", places.named(cell(Rat.GSM, 71, null, id = 20_254)))
+        assertEquals(none, places.named(cell(Rat.GSM, 85, null)))
+        // Before NAS told of it, too.
+        val first = Nas()
+        first.named(cell(Rat.GSM, 71, null, id = 20_254))
+        first.told(rac(active = 2, tech = 1, area = 100, cellId = 20_254))
+        assertEquals(none, first.named(cell(Rat.GSM, 85, null)))
+        assertEquals("001 01 100 20254", first.named(cell(Rat.GSM, 71, null)))
+    }
+
+    /** Both SIMs on 2G, on two cells with one identity in two areas: neither's keeps the other's from being named. */
+    @Test
+    fun aGsmCellIsKnownToItsOwnSim() {
+        for (other in listOf(0, 1)) {
+            val places = Nas()
+            places.told(rac(active = 2, tech = 1, area = 200, cellId = 20_254), stack = 2 - other)
+            places.named(cell(Rat.GSM, 71, null, id = 20_254), slot = other)
+            assertEquals("001 01 200 20254", places.named(cell(Rat.GSM, 85, null), slot = 1 - other))
+            // The other SIM's NAS, late, still does not name its next cell.
+            places.told(rac(active = 2, tech = 1, area = 100, cellId = 20_254), stack = 1 + other)
+            assertEquals(none, places.named(cell(Rat.GSM, 90, null), slot = other))
+        }
+    }
+
     /**
      * A Dimensity 800U numbers its engineering messages' stacks from 2: "2" is SIM 1's there, SIM 2's on the others.
      * Until it is known which, an LTE cell stays unnamed rather than get the other SIM's.

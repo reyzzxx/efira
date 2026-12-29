@@ -105,8 +105,9 @@ static int64_t unsnappy(const uint8_t *s, size_t n, uint8_t *d, size_t cap) {
                 l = 0;
                 for (int j = 0; j < k; j++) l |= (uint32_t)s[i++] << (8 * j);
             }
+            /* A literal of l + 1 bytes. By what is left, as a damaged length goes past what 32 bits add up to. */
+            if (l >= n - i || l >= cap - o) return -2;
             l++;
-            if (i + l > n || o + l > cap) return -2;
             memcpy(d + o, s + i, l);
             i += l;
             o += l;
@@ -127,7 +128,7 @@ static int64_t unsnappy(const uint8_t *s, size_t n, uint8_t *d, size_t cap) {
             of = rd32le(s + i);
             i += 4;
         }
-        if (of == 0 || of > o || o + l > cap) return -3;
+        if (of == 0 || of > o || l > cap - o) return -3;
         for (uint32_t j = 0; j < l; j++) d[o + j] = d[o + j - of];
         o += l;
     }

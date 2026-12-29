@@ -56,7 +56,9 @@
  *                                        "sample":"<the last RTP record, hex>"}  (v29; see "A call's packets" below)
  *   {"cmd":"records"[,"codes":[…]]}   → {"ok":true,"records":[{"c":<logcode>,"t":<type>,"n":<count>,"age":ms,"hex":"…"},…]}
  *                                        (v17: only these logcodes; LTE and NR (0x7xxx, 0x9xxx) each of its last sixteen records,
- *                                        v21: the scheduler's (0x9009, 0x700A) last forty-eight, v24: 0x900C's as well)
+ *                                        v21: the scheduler's (0x9009, 0x700A) last forty-eight, v24: 0x900C's as well,
+ *                                        v92: 0x7013's last ninety-six; every one, engineering messages too, for each SIM's
+ *                                        protocol stack)
  *   {"cmd":"recent","since":N[,"codes":[…]]} → {"ok":true,"last":M,"msgs":[{"n":…,"t":<ms>,"hex":"…"},…]}
  *                                        (v23: the SIP messages among them, records 0x13 by their message's number; v24: the IMS
  *                                        registration's, which "records" has the last of as well)
@@ -198,7 +200,7 @@
 #include "mtk_mddb.h"
 #define STREAM_IDLE_MS 20000
 
-#define VERSION "91"
+#define VERSION "92"
 /* (Names can be overridden at build time: test/mtkd runs the helper against a fake logger.) */
 #ifndef GS_PORT
 #define GS_PORT "/dev/ttyGS3"
@@ -531,7 +533,7 @@ static void keep(const uint8_t *p, ssize_t n) {
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 
 #define FRAME_MAGIC 0x10EFCAACu
-#define MAX_CODES 512
+#define MAX_CODES 1024
 #define REC_MAX 4096
 #define RECENT 8192
 #define RECENT_MAX 16384
@@ -542,11 +544,15 @@ static void wr16le(uint8_t *p, uint16_t v) { p[0] = v; p[1] = v >> 8; }
 static void wr32le(uint8_t *p, uint32_t v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
 
 /* How many of a logcode's last records are kept. The scheduler's (NL1 / EL1 DCI Info, and their PDCCHs) arrive about
- * seventy a second under load: sixteen covered only a quarter of a second. */
-#define HIST_MAX 48
-static int hist_of(uint16_t code) { return code == 0x9009 || code == 0x900C || code == 0x700A ? HIST_MAX : 16; }
+ * seventy a second under load: sixteen covered only a quarter of a second. So may LTE's CSI reports on PUCCH (0x7013),
+ * every carrier's in turn, up to twenty-five CQIs a second each: the rank comes in a report of its own, more seldom, and
+ * the app asks once a second. */
+#define HIST_MAX 96
+static int hist_of(uint16_t code) { return code == 0x7013 ? HIST_MAX : code == 0x9009 || code == 0x900C || code == 0x700A ? 48 : 16; }
 
-typedef struct { uint16_t code; uint8_t type; uint32_t count; int64_t at; uint16_t len; uint8_t *data;
+/* [stack]: the SIM's protocol stack, the high nibble of a record's byte 4 (0 where it has none). Each stack's last ones
+ * are kept: the two SIMs' come in any order, and one would take the other's place. */
+typedef struct { uint16_t code; uint8_t type, stack; uint32_t count; int64_t at; uint16_t len; uint8_t *data;
                  /* v17: NR L1's (0x9000…0x9FFF) last few too (v18: LTE's, 0x7000…0x7FFF, as well), oldest first from
                   * hist_next: one record per carrier, so with carrier aggregation the carriers do not crowd each
                   * other out (the app keeps the freshest of each). */
@@ -599,12 +605,14 @@ static int streamed(uint16_t code) {
 
 static void keep_record(uint8_t type, uint16_t code, const uint8_t *p, int n) {
     Rec *r = NULL;
-    for (int i = 0; i < rec_count; i++) if (recs[i].code == code && recs[i].type == type) { r = &recs[i]; break; }
+    uint8_t stack = n > 4 ? p[4] >> 4 : 0;
+    for (int i = 0; i < rec_count; i++) if (recs[i].code == code && recs[i].type == type && recs[i].stack == stack) { r = &recs[i]; break; }
     if (!r) {
         if (rec_count == MAX_CODES) return;
         r = &recs[rec_count++];
         r->code = code;
         r->type = type;
+        r->stack = stack;
         r->data = malloc(REC_MAX);
         if (!r->data) { rec_count--; return; }
     }

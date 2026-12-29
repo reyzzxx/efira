@@ -116,7 +116,7 @@ class MtkTwoSimsTest {
         assertEquals(652 to 641760L, first(own + counted + measured(lteSecond, 2, 50, 100) + measured(nr598, 2, 3_000, 200)))
         // Served by no other SIM, it is this SIM's own cell, named by its grants before it is measured.
         assertEquals(598, first(own + counted).first)
-        // Served by both SIMs, it is this SIM's too.
-        assertEquals(598 to 372750L, first(own + counted + measured(nr598, 1, 100, 200) + measured(nr598, 2, 100, 200)))
+        // Served by both SIMs, it is this SIM's too, on which it was measured last.
+        assertEquals(598 to 372750L, first(own + counted + measured(nr598, 1, 50, 200) + measured(nr598, 2, 100, 200)))
     }
 }

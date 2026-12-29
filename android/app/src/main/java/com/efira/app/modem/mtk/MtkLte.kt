@@ -102,7 +102,13 @@ object MtkLte {
     /** RSSI per carrier index (dBm) from the freshest serving cell measurement. */
     fun rssi(records: List<MtkNr.Record>): Map<Int, Double> {
         val out = HashMap<Int, Double>()
-        for (r in records.filter { it.code == LTE_SERVING && it.ageMs <= FRESH_MS }.sortedByDescending { it.ageMs }) serving(r.body)?.let { c -> c.rssi?.let { out[c.carrier] = it } }
+        val cells = HashMap<Int, Pair<Long, Int>>()
+        for (r in records.filter { it.code == LTE_SERVING && it.ageMs <= FRESH_MS }.sortedByDescending { it.ageMs }) serving(r.body)?.let { c ->
+            // A measurement may lack it: the last one's counts then, but not that of the index's cell before.
+            val cell = c.earfcn to c.pci
+            if (cells.put(c.carrier, cell) != cell) out -= c.carrier
+            c.rssi?.let { out[c.carrier] = it }
+        }
         return out
     }
 
@@ -201,11 +207,14 @@ object MtkLte {
 
     private class Csf(val cqi0: Int?, val cqi1: Int?, val rank: Int?, val pmi: Int?)
 
-    /** Merges a record's reports per carrier. A PUCCH report carries either the rank or the CQI, as its type says. */
-    private fun csf(code: Int, body: ByteArray, into: HashMap<Int, Csf>) {
+    /**
+     * Merges a record's reports per carrier, those of the carriers [taken] only. A PUCCH report carries either the rank or
+     * the CQI, as its type says.
+     */
+    private fun csf(code: Int, body: ByteArray, into: HashMap<Int, Csf>, taken: (Int) -> Boolean) {
         val r = MtkNr.read(code, body) ?: return
         for (one in r.records) {
-            val carrier = one["Carrier Index"]?.toInt() ?: continue
+            val carrier = one["Carrier Index"]?.toInt()?.takeIf(taken) ?: continue
             val before = into[carrier]
             val pucch = code == LTE_CSF
             val type = one["Reporting Type"]?.toInt()
@@ -456,6 +465,11 @@ object MtkLte {
      * SCell no longer measured ([measured], [MtkNr.measuring]: every 0.1 s) is dropped, as RRC released it. One the
      * newest CA record lists as configured but inactive is measured about every 0.8 s and is held FRESH_MS after its
      * last one. Either stays while the CA record lists it and the L1 reports its index in other records ([leftOut]).
+     *
+     * An index may go to another cell at any moment. Records of before then ([MtkNr.Measurings.changed]) say nothing of the
+     * new one: its rank, CQI, BLER, grants and power begin with it. Only the rates run on: they are the last second's traffic.
+     * Of an index without a measurement of its own ([leftOut]) they begin with RRC's present list of SCells
+     * ([MtkNr.Measurings.listedFor]).
      */
     fun statistics(records: List<MtkNr.Record>, measured: MtkNr.Measurings = MtkNr.Measurings.of(records)): JSONObject? {
         val sorted = records.sortedByDescending { it.ageMs }
@@ -473,7 +487,16 @@ object MtkLte {
         // Neighbours per channel from its last second of measuring (a Dimensity 8400 measures each every 0.2–1.5 s).
         val lastHeard = HashMap<Long, Long>()
         for (r in sorted) if (r.code == LTE_NEIGHBOUR && r.ageMs <= NEIGHBOUR_FRESH_MS) neighbours(r.body).firstOrNull()?.let { lastHeard.merge(it.earfcn, r.ageMs, ::minOf) }
+        val changed = measured.changed()
         val blocks = HashMap<Int, ArrayList<Block>>()
+        // Those of the cell the index has now; [blocks] has the traffic of the one before too.
+        val ownBlocks = HashMap<Int, ArrayList<Block>>()
+        // The codeword records of that cell alone, for its BLER.
+        val ownWords = List(2) { HashMap<Int, Rate>() }
+        val ownPeriods = List(2) { HashMap<Int, ArrayList<Period>>() }
+        val listedFor = measured.listedFor() ?: Long.MAX_VALUE
+        val measuredNow = sorted.filter { it.code == LTE_SERVING && it.ageMs <= FRESH_MS }.mapNotNull { serving(it.body) }
+            .filter { (it.carrier to (it.earfcn to it.pci)) !in stopped }.map { it.carrier }.toSet()
         var decoded = 0
         val allocated = HashMap<Int, ArrayList<Int>>()
         val pusch = HashMap<Int, ArrayList<Sent>>()
@@ -492,17 +515,24 @@ object MtkLte {
         val periods = List(2) { HashMap<Int, ArrayList<Period>>() }
         for (r in sorted) {
             val fresh = r.ageMs <= FRESH_MS
+            fun own(index: Int) = r.ageMs <= (changed[index] ?: Long.MAX_VALUE) && (index == 0 || index in measuredNow || r.ageMs <= listedFor)
             when (r.code) {
                 LTE_SERVING -> serving(r.body)?.let { c ->
                     measuring[c.carrier] = c.earfcn to c.pci
                     if (fresh && (c.carrier to (c.earfcn to c.pci)) !in stopped) cells[c.carrier] = c
                 }
-                LTE_TB0 -> if (fresh) rate(LTE_TB0, r.body, 0)?.let { words[0][it.first] = it.second }
-                LTE_TB1 -> if (fresh) rate(LTE_TB1, r.body, 1)?.let { words[1][it.first] = it.second }
-                LTE_UL -> if (fresh) MtkNr.read(LTE_UL, r.body)?.let { u ->
-                    up[u.once["Serving Cell Index"]?.toInt() ?: 0] = u.once["UL throughput"]?.let { it / 1e6 }?.takeIf { it < 10_000 } to u.once["UL BLER"]?.takeIf { it <= 100 }?.toDouble()
+                LTE_TB0, LTE_TB1 -> if (fresh) {
+                    val word = if (r.code == LTE_TB0) 0 else 1
+                    rate(r.code, r.body, word)?.let { (carrier, second) ->
+                        words[word][carrier] = second
+                        if (own(carrier)) ownWords[word][carrier] = second
+                    }
                 }
-                LTE_CSF, LTE_CSF_PUSCH -> if (fresh) csf(r.code, r.body, reports)
+                LTE_UL -> if (fresh) MtkNr.read(LTE_UL, r.body)?.let { u ->
+                    val index = u.once["Serving Cell Index"]?.toInt() ?: 0
+                    up[index] = u.once["UL throughput"]?.let { it / 1e6 }?.takeIf { it < 10_000 } to u.once["UL BLER"]?.takeIf { it <= 100 && own(index) }?.toDouble()
+                }
+                LTE_CSF, LTE_CSF_PUSCH -> if (fresh) csf(r.code, r.body, reports, ::own)
                 LTE_CONFIG -> if (r.ageMs <= CONFIG_FRESH_MS) MtkNr.read(LTE_CONFIG, r.body)?.let { c ->
                     val pci = c.once["Serving Cell ID"]?.toInt()
                     val earfcn = c.once["EARFCN"]
@@ -513,23 +543,26 @@ object MtkLte {
                 LTE_PDSCH -> if (fresh) MtkNr.read(LTE_PDSCH, r.body)?.let { read ->
                     for (b in blocks(read)) {
                         blocks.getOrPut(b.carrier) { ArrayList() } += b
+                        if (own(b.carrier)) ownBlocks.getOrPut(b.carrier) { ArrayList() } += b
                         if (b.passed && r.ageMs <= DECODED_MS) decoded++
                     }
-                    for ((carrier, count) in layered(read)) allocated.getOrPut(carrier) { ArrayList() } += count
+                    for ((carrier, count) in layered(read)) if (own(carrier)) allocated.getOrPut(carrier) { ArrayList() } += count
                 }
-                LTE_PUSCH -> if (fresh) sent(r.body)?.let { (carrier, list) -> pusch.getOrPut(carrier) { ArrayList() } += list }
+                LTE_PUSCH -> if (fresh) sent(r.body)?.takeIf { (carrier, _) -> own(carrier) }?.let { (carrier, list) -> pusch.getOrPut(carrier) { ArrayList() } += list }
                 LTE_PUCCH -> if (fresh) MtkNr.read(LTE_PUCCH, r.body)?.let { u ->
-                    u.signedRecords.firstOrNull()?.get("Power")?.toInt()?.takeIf { it in -60..33 }?.let { pucch[u.once["Carrier Index"]?.toInt() ?: 0] = it }
+                    val index = u.once["Carrier Index"]?.toInt() ?: 0
+                    u.signedRecords.firstOrNull()?.get("Power")?.toInt()?.takeIf { it in -60..33 && own(index) }?.let { pucch[index] = it }
                 }
                 LTE_DCI -> if (fresh) MtkNr.read(LTE_DCI, r.body)?.records?.forEach { d ->
-                    if (d["UL UL Grant Valid"] == 1L) d["UL MCS IDX"]?.toInt()?.takeIf { it <= 28 }?.let { granted.getOrPut(d["Serving Cell Index"]?.toInt() ?: 0) { ArrayList() } += it }
+                    val index = d["Serving Cell Index"]?.toInt() ?: 0
+                    if (d["UL UL Grant Valid"] == 1L && own(index)) d["UL MCS IDX"]?.toInt()?.takeIf { it <= 28 }?.let { granted.getOrPut(index) { ArrayList() } += it }
                 }
                 LTE_CA -> if (r.ageMs <= CONFIG_FRESH_MS) scells(r.body)?.let {
                     ca = it
                     // An index may be another cell's from here on.
                     reported.clear()
                     heardBy.values.removeAll { (of, _) -> of == null }
-                    periods.forEach { word -> word.clear() }
+                    for (word in periods + ownPeriods) word.clear()
                 }
                 LTE_RX -> if (fresh) antennas(r.body)?.let { (carrier, heard) ->
                     reported += carrier
@@ -540,6 +573,7 @@ object MtkLte {
                     period(r.code, r.body, word)?.let { (carrier, one) ->
                         reported += carrier
                         periods[word].getOrPut(carrier) { ArrayList() } += one
+                        if (own(carrier)) ownPeriods[word].getOrPut(carrier) { ArrayList() } += one
                     }
                 }
                 LTE_PBCH -> if (r.ageMs <= CONFIG_FRESH_MS) sentBy += sending(r.body)
@@ -556,9 +590,11 @@ object MtkLte {
         for (cell in unmeasured) cells[cell.carrier] = cell
         val fourChains = sorted.any { it.code == LTE_RX }
         // An SCell without codeword records of its own: every carrier's rate from the 100 ms ones, which have it, and
-        // no share of the MAC's rate, which would hand its traffic to the others.
+        // no share of the MAC's rate, which would hand its traffic to the others. A carrier without any of those keeps
+        // its codeword records.
         val uncounted = cells.keys.any { c -> c > 0 && words.none { c in it } && periods.any { c in it } }
-        val counts = if (uncounted) periods.map { word -> word.mapValues { (_, list) -> rate(list) } } else words
+        val counts = if (!uncounted) words
+            else periods.zip(words) { hundreds, seconds -> seconds.filterKeys { c -> periods.none { c in it } } + hundreds.mapValues { (_, list) -> rate(list) } }
         val counted = cells.keys.flatMap { listOfNotNull(counts[0][it], counts[1][it]) }
         val mac = if (uncounted) null else undercounted(sorted, counted, decoded)
         val rates = shared(cells.keys, counts, blocks, mac)
@@ -575,7 +611,9 @@ object MtkLte {
             cell.rsrp?.let { o.put("rsrp", it) }
             cell.rsrq?.let { o.put("rsrq", it) }
             cell.sinr?.let { o.put("sinr", it) }
-            (sentBy[cell.pci] ?: sib?.txAntennas)?.let { o.put("tx", it) }
+            // The PBCH record names no channel, and the cells of a site often share a PCI: it is the PCell's, whose PBCH the
+            // modem reads, unless a SIB of this very cell says it. An SCell's ports are RRC's.
+            (sib?.txAntennas ?: sentBy[cell.pci].takeIf { index == 0 })?.let { o.put("tx", it) }
             fun list(levels: List<Double?>) = JSONArray(levels.map { it ?: JSONObject.NULL })
             val heard = heardBy[index]?.takeIf { (of, _) -> of == null || of == (cell.earfcn to cell.pci) }?.second
             if (heard != null) {
@@ -597,16 +635,19 @@ object MtkLte {
             // Block count as the L1 counted; rates are MAC shares where the L1 missed blocks ([shared]).
             o.put("tb", listOfNotNull(first?.blocks, second?.blocks).sum()).put("mbps", mine.sumOf { it ?: 0.0 })
             // Where the L1 counted next to no blocks its BLER is of those few: the decoding results give it instead.
-            val blers = listOf(first, second).mapIndexed { w, word ->
-                val list = blocks[index].orEmpty().filter { it.word == w }
+            fun blers(words: List<Rate?>, decoded: List<Block>) = words.mapIndexed { w, word ->
+                val list = decoded.filter { it.word == w }
                 if (mac == null || (word?.blocks ?: 0) >= MIN_BLOCKS || list.size < MIN_BLOCKS) word?.bler
                 else Math.round(100.0 * list.count { !it.passed } / list.size).toDouble()
             }
+            val blers = blers(listOf(first, second), blocks[index].orEmpty())
             // The modem's rate counts passed blocks only (on a Dimensity 8400 they summed to the MAC's, 254 vs 255 Mbit
             // over 7 s); the pages' scheduled rate counts every block.
             val sent = mine.mapIndexed { w, rate -> (rate ?: 0.0) / (1 - (blers[w] ?: 0.0).coerceIn(0.0, 99.0) / 100) }
             if (mine.any { it != null }) o.put("mbps_sched", sent.sum()).put("mbps_cw", JSONArray(sent))
-            (blers[0] ?: blers[1])?.let { o.put("bler", it) }
+            val hundreds = uncounted && periods.any { index in it }
+            val ownWord = List(2) { w -> if (hundreds) ownPeriods[w][index]?.let(::rate) else ownWords[w][index] }
+            blers(ownWord, ownBlocks[index].orEmpty()).firstNotNullOfOrNull { it }?.let { o.put("bler", it) }
             reports[index]?.let { c ->
                 c.cqi0?.let { o.put("cqi0", it.toDouble()) }
                 c.cqi1?.takeIf { (c.rank ?: 1) > 1 }?.let { o.put("cqi1", it.toDouble()) }
@@ -615,7 +656,7 @@ object MtkLte {
             }
             allocated[index]?.let { list -> o.put("layers", list.average()).put("ranks", JSONArray((1..4).map { n -> list.count { it == n } })) }
             modes[cell.pci to cell.earfcn]?.let { o.put("tm", it) }
-            blocks[index]?.takeIf { it.isNotEmpty() }?.let { list ->
+            ownBlocks[index]?.takeIf { it.isNotEmpty() }?.let { list ->
                 o.put("rbs", list.map { it.rbs }.average()).put("mcs", list.map { it.mcs }.average())
                 val schemes = list.mapNotNull { it.modulation }
                 most(schemes)?.let { o.put("mod", it) }

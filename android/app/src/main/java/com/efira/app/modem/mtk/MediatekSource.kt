@@ -1330,7 +1330,7 @@ class MediatekSource internal constructor(
 
     companion object {
         /** modemd/efira-mtkd.c's VERSION. */
-        const val HELPER_VERSION = "91"
+        const val HELPER_VERSION = "92"
 
         /** Parts of 8 MB a long copy of the log is read in at one reading: 200 MB, the logger's longest file. */
         private const val MOST_PARTS = 25
@@ -1455,24 +1455,26 @@ class MediatekSource internal constructor(
                 val paused = lte == null && on(Rat.LTE, sims[target]) && (said?.endc == true || seen.anchored())
                 // The SIM's technology per the modem's own measurements: LTE if it measures an LTE cell it is on (with
                 // or without NR), NR if it measures only NR. Android reported it 1–2 s late.
-                val rat = if (lte == null && !paused) Rat.NR else Rat.LTE
                 val cells = json.optJSONArray("nr")
-                val primary = cells?.optJSONObject(0)
+                val onNr = cells != null && cells.length() > 0
+                // None where the round has records of an SCell alone: those don't bring a SIM to NR.
+                val primary = cells?.let { all -> (0 until all.length()).map(all::getJSONObject).firstOrNull { it.optBoolean("pcell") } }
+                val rat = if (lte == null && !paused && (primary != null || on(Rat.NR, sims[target]))) Rat.NR else Rat.LTE
                 // NR's TA as the modem last set it, else from its last access to this cell (an SCell's access gives
                 // another); LTE's from the last access while its cell is the serving one.
                 (said?.advance(primary?.optInt("scs", 15))
                     ?: nrAdvance[number]?.takeIf { (pci, _) -> pci == null || pci == primary?.optInt("pci") }?.second?.let { (it + (said?.macTaDelta() ?: 0)).coerceIn(0, 4095) })
                     ?.takeIf { primary != null }?.let { json.put("nr_ta", it) }
-                if (primary != null) said?.rrc?.let { json.put("nr_rrc", it) }
+                if (onNr) said?.rrc?.let { json.put("nr_rrc", it) }
                 if (rat == Rat.LTE) said?.lteRrc?.let { json.put("lte_rrc", it) }
                 for (k in 0 until (cells?.length() ?: 0)) cells!!.getJSONObject(k).let { c -> said?.headroom(c.optInt("cc"), now)?.let { c.put("ul_phr", it) } }
                 // NR-DC's PSCell as the modem names it.
                 if (rat == Rat.NR && cells != null) said?.nrdcCell?.let { MtkNr.markNrdc(cells, it) }
                 val debug = (if (cells != null) MtkDebug.nr(mine, cells) else null) ?: JSONObject()
-                if (primary != null) said?.drx(now)?.let { debug.put("drx", it) }
+                if (onNr) said?.drx(now)?.let { debug.put("drx", it) }
                 ims[number]?.json(now)?.let { debug.put("ims", it) }
                 // Always present on NR, so the debug values don't appear and disappear.
-                if (primary != null || debug.length() > 0) json.put("dbg", debug)
+                if (onNr || debug.length() > 0) json.put("dbg", debug)
                 calls[number]?.put(json, now)
                 val csiRsrp = primary?.takeIf { it.has("csi_rsrp") }?.optDouble("csi_rsrp")
                 var lteTa: Int? = null
@@ -1492,7 +1494,7 @@ class MediatekSource internal constructor(
                 // The NR leg beside LTE as the modem reports it, where its log has NR at all (NR serving cell records
                 // of any age).
                 val ended = listOfNotNull(legEnded[number], said?.scgFailedAt?.takeIf { it > 0 }).maxOrNull()
-                if (rat == Rat.LTE && mine.any { it.code == MtkNrLayouts.SERVING }) {
+                if ((lte != null || paused) && mine.any { it.code == MtkNrLayouts.SERVING }) {
                     val elsewhere = reading.snapshot.sims.filter { it.slot != sims[target].slot }.mapNotNull { it.primary }.map { it.mcc to it.mnc }.toSet()
                     radio = radio.withModemLeg(seen.leg(ended, paused), diag, elsewhere)
                 }
@@ -1500,6 +1502,8 @@ class MediatekSource internal constructor(
                 // has no NR.
                 radio = radio.copy(mode = when {
                     rat == Rat.NR -> NetworkMode.NR_SA
+                    // Nothing of the modem's about LTE this round: as it was.
+                    radio.primary?.rat != Rat.LTE || lte == null && !paused -> radio.mode
                     radio.mode == NetworkMode.NR_NSA -> NetworkMode.NR_NSA
                     diag.carriers.any { it.slot > 0 && it.state == 2 } -> NetworkMode.LTE_CA
                     else -> NetworkMode.LTE
@@ -1584,7 +1588,7 @@ class MediatekSource internal constructor(
                     )
                 }
                 else -> {
-                    val c = diag.nr.firstOrNull { it.pcell == true } ?: diag.nr.firstOrNull() ?: return this
+                    val c = diag.nr.firstOrNull { it.pcell == true } ?: return this
                     val same = before?.takeIf { it.rat == Rat.NR && it.pci == c.pci && (it.arfcn == null || it.arfcn.toLong() == c.arfcn || it.arfcn.toLong() == c.dlArfcn) }
                     val told = nrCell?.takeIf { it.arfcn == c.arfcn && (it.pci == null || it.pci == c.pci) }
                     (same ?: RadioCell(rat = Rat.NR, role = CellRole.PRIMARY, pci = c.pci, arfcn = c.arfcn.toInt())).copy(
