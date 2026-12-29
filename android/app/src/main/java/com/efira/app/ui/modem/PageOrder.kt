@@ -149,6 +149,17 @@ internal fun ordered(default: List<ModemPage>, saved: List<ModemPage>?): List<Mo
     return result
 }
 
+/** [pages] without the [hidden] ones; all of them if none would be left, as the pager is never empty. */
+internal fun withoutHidden(pages: List<ModemPage>, hidden: List<ModemPage>?): List<ModemPage> =
+    if (hidden == null) pages else pages.filter { it !in hidden }.ifEmpty { pages }
+
+/** [all] with its pages in [visible] rearranged as there; the others, hidden, keep their places. */
+internal fun rearranged(all: List<ModemPage>, visible: List<ModemPage>): List<ModemPage> {
+    // A page may have left the set while another was dragged.
+    val next = visible.filter { it in all }.iterator()
+    return all.map { if (it in visible) next.next() else it }
+}
+
 /** The saved page order per set; a set without one uses the default. Stored as `lte=graph,cells,…;nr-nsa=…`. */
 internal class PageOrders private constructor(private val orders: Map<PageSet, List<ModemPage>>) {
     fun of(set: PageSet): List<ModemPage>? = orders[set]

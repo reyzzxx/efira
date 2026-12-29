@@ -418,6 +418,10 @@ class Settings(private val context: Context) {
     val modemPageOrder: Stored<String> = run {
         Stored(prefs.getString("modemPageOrder", null).orEmpty()) { prefs.edit().putString("modemPageOrder", it).apply() }
     }
+    /** Pages left out of the swipe, per mode, written like [modemPageOrder]; "" hides none. */
+    val modemPagesHidden: Stored<String> = run {
+        Stored(prefs.getString("modemPagesHidden", null).orEmpty()) { prefs.edit().putString("modemPagesHidden", it).apply() }
+    }
     /** Changed colour legends as JSON, "" for defaults; a SIM's override holds only its own changes. */
     val modemLegends: SimScoped<String> = run {
         val all = Stored(prefs.getString("modemLegends", null).orEmpty()) { prefs.edit().putString("modemLegends", it).apply() }

@@ -297,6 +297,50 @@ class PageOrderTest {
     }
 
     @Test
+    fun hiddenPagesLeaveThePagerButNeverEmptyIt() {
+        val hidden = PageOrders.NONE.with(PageSet.LTE, listOf(ModemPage.MIMO, ModemPage.EVENTS), emptyList())
+        assertEquals(hidden, PageOrders.parse(hidden.encode()))
+        assertEquals(lte - ModemPage.MIMO - ModemPage.EVENTS, withoutHidden(lte, hidden.of(PageSet.LTE)))
+        // Another mode's pages stay.
+        assertEquals(lte, withoutHidden(lte, hidden.of(PageSet.NSA)))
+        // Without a serving cell all that is left may be hidden: shown all the same.
+        val unserved = unservedPages(lte, calling = false)
+        assertEquals(unserved, withoutHidden(unserved, unserved))
+        // Showing the last one again forgets the set.
+        assertEquals(PageOrders.NONE, hidden.with(PageSet.LTE, emptyList(), emptyList()))
+    }
+
+    @Test
+    fun hiddenPagesKeepTheirPlaceWhenTheOthersMove() {
+        val all = listOf(ModemPage.GRAPH, ModemPage.RACH, ModemPage.CELLS, ModemPage.EVENTS)
+        val moved = rearranged(all, listOf(ModemPage.EVENTS, ModemPage.GRAPH, ModemPage.CELLS))
+        assertEquals(listOf(ModemPage.EVENTS, ModemPage.RACH, ModemPage.GRAPH, ModemPage.CELLS), moved)
+        // One that left the set under the finger takes no other's place.
+        assertEquals(listOf(ModemPage.EVENTS, ModemPage.RACH, ModemPage.GRAPH, ModemPage.CELLS), rearranged(all, listOf(ModemPage.MIMO, ModemPage.EVENTS, ModemPage.GRAPH, ModemPage.CELLS)))
+    }
+
+    @Test
+    fun aPageShownAgainStandsWhereItWas() {
+        val hidden = listOf(ModemPage.RACH, ModemPage.MIMO)
+        // The last visible page dragged to the top, saved and read back.
+        val visible = withoutHidden(lte, hidden)
+        val dragged = listOf(visible.last()) + visible.dropLast(1)
+        val saved = ordered(lte, PageOrders.parse(PageOrders.NONE.with(PageSet.LTE, rearranged(lte, dragged), lte).encode()).of(PageSet.LTE))
+        assertEquals(dragged, withoutHidden(saved, hidden))
+        assertEquals(lte.toSet(), saved.toSet())
+        hidden.forEach { assertEquals(lte.indexOf(it), saved.indexOf(it)) }
+        // Dragged back, the order is the default again and nothing stays saved.
+        assertEquals("", PageOrders.NONE.with(PageSet.LTE, rearranged(saved, visible), lte).encode())
+    }
+
+    @Test
+    fun aHiddenPageTheSourceLacksHidesNothingElse() {
+        val plain = defaultPages(SourceKind.ANDROID, PageSet.PLAIN)
+        assertFalse(ModemPage.RACH in plain)
+        assertEquals(plain, withoutHidden(plain, listOf(ModemPage.RACH)))
+    }
+
+    @Test
     fun withoutRootOneSetForEveryMode() {
         assertEquals(
             listOf(ModemPage.SESSIONS, ModemPage.GRAPH, ModemPage.CELLS, ModemPage.CONFIG, ModemPage.DATA, ModemPage.EVENTS),

@@ -36,7 +36,7 @@ import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.PointerInputModifierNode
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
@@ -52,7 +52,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * The dots of [pages] and the page set they belong to (the one a long press reorders). [pager] has [paged] of them,
+ * The dots of [pages] and the page set they belong to (the one the page list opens on). [pager] has [paged] of them,
  * [span] on screen at once (WideColumns); in columns the column at the left turns the rest on its own pager, [beside].
  * The dots of the pages on screen are lit.
  */
@@ -65,6 +65,8 @@ internal data class PageDots(
     val signalling: Boolean = false,
     /** Random access was read, also without root. */
     val accessed: Boolean = false,
+    /** [pages] and those the user hid: all that can be opened now. */
+    val offered: List<ModemPage> = pages,
 ) {
     /** The pager's pages; scrubbing the dots turns it alone. */
     val count get() = paged.size
@@ -192,23 +194,23 @@ internal class DotScrub {
 }
 
 /**
- * The pager's dots. Scrubbing sideways jumps from page to page under the finger; a long press opens page order;
+ * The pager's dots. Scrubbing sideways jumps from page to page under the finger; a tap or a long press opens the page list;
  * vertical drags still scroll the page underneath.
  */
 @Composable
-internal fun PageDotsRow(dots: PageDots, modifier: Modifier, onLongPress: () -> Unit) {
+internal fun PageDotsRow(dots: PageDots, modifier: Modifier, onOpen: () -> Unit) {
     val colors = appColors
     val label = stringResource(R.string.page_order_title)
     val haptics = LocalHapticFeedback.current
     val shown by rememberUpdatedState(dots)
-    val longPress by rememberUpdatedState(onLongPress)
+    val open by rememberUpdatedState(onOpen)
     val scrub = remember { DotScrub() }
     LaunchedEffect(scrub.held) { if (!scrub.held) scrub.land() }
     val grown by animateFloatAsState(if (scrub.held) 1f else 0f, tween(GROW_MS), label = "dots")
     val touch = remember(haptics) {
         DotsTouchElement {
             dotsTouch(
-                onLongPress = { longPress() },
+                onOpen = { open() },
                 onBegin = { scrub.begin(shown.pager.currentPage, shown.pager.at) },
                 onMove = { by ->
                     // The pager stops with its last page at the right edge, so with several on screen it has fewer places.
@@ -234,7 +236,7 @@ internal fun PageDotsRow(dots: PageDots, modifier: Modifier, onLongPress: () -> 
     Spacer(
         modifier
             .then(touch)
-            .semantics { onLongClick(label) { onLongPress(); true } }
+            .semantics { onClick(label) { onOpen(); true } }
             .padding(DOTS_TOUCH)
             .hiddenInLongScreenshot()
             .then(com.efira.app.ui.shot.shotHidden())
@@ -288,13 +290,14 @@ private fun light(lit: FloatArray, dot: Int, by: Float) {
 }
 
 /**
- * Dots gesture, in the Initial pass so it sees events before the pager: held still calls [onLongPress]; sideways it
+ * Dots gesture, in the Initial pass so it sees events before the pager: tapped or held still calls [onOpen]; sideways it
  * consumes the drag ([onBegin], px to [onMove], [onEnd]) so the pager doesn't swipe; vertical is left to the page.
  */
-private suspend fun PointerInputScope.dotsTouch(onLongPress: () -> Unit, onBegin: () -> Unit, onMove: (Float) -> Unit, onEnd: () -> Unit) = awaitEachGesture {
+private suspend fun PointerInputScope.dotsTouch(onOpen: () -> Unit, onBegin: () -> Unit, onMove: (Float) -> Unit, onEnd: () -> Unit) = awaitEachGesture {
     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-    // A tap on the dots does nothing.
+    // Not for the page underneath.
     down.consume()
+    var tapped = false
     // Below the pager's own slop, or it would swipe first.
     val slop = viewConfiguration.touchSlop * 0.75f
     val sideways = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
@@ -302,6 +305,7 @@ private suspend fun PointerInputScope.dotsTouch(onLongPress: () -> Unit, onBegin
         while (result == null) {
             val change = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id }
             if (change == null || change.isConsumed || change.changedToUpIgnoreConsumed()) {
+                tapped = change != null && !change.isConsumed
                 result = false
                 continue
             }
@@ -313,8 +317,9 @@ private suspend fun PointerInputScope.dotsTouch(onLongPress: () -> Unit, onBegin
         }
         result
     }
+    if (tapped) onOpen()
     if (sideways == false) return@awaitEachGesture
-    if (sideways == null) onLongPress() else onBegin()
+    if (sideways == null) onOpen() else onBegin()
     try {
         while (true) {
             val event = awaitPointerEvent(PointerEventPass.Initial)

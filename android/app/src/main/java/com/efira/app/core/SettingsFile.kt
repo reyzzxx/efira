@@ -283,7 +283,7 @@ object SettingsFile {
     private const val SCRIPTS = "scripts"
 
     /** Customisation keys besides the per-SIM ones ([Settings.simScoped]). */
-    private val CUSTOMIZATION_KEYS = setOf("modemPageOrder", "modemSignallingHidden", "modemSignallingTemplates", "modemChartSpan", "modemScale", "modemMessageZoom", "modemMessageBytes")
+    private val CUSTOMIZATION_KEYS = setOf("modemPageOrder", "modemPagesHidden", "modemSignallingHidden", "modemSignallingTemplates", "modemChartSpan", "modemScale", "modemMessageZoom", "modemMessageBytes")
 
     /** App state stored among the settings: never exported or imported. */
     private val APP_STATE = setOf("modemBatteryAsked", "modemAccessShown", "modemBarHidden", "modemBarHintShown", "cameraLat", "cameraLon", "cameraZoom")

@@ -362,6 +362,8 @@ private fun ModemPage(
     val chartSpan = remember { ChartSpan(services.settings.modemChartSpan) }
     val pageOrderText by services.settings.modemPageOrder.state.collectAsStateWithLifecycle()
     val pageOrders = remember(pageOrderText) { PageOrders.parse(pageOrderText) }
+    val pagesHiddenText by services.settings.modemPagesHidden.state.collectAsStateWithLifecycle()
+    val pagesHidden = remember(pagesHiddenText) { PageOrders.parse(pagesHiddenText) }
     // By slot, not list position, so a SIM dropping out of the reading doesn't pass its place (and its Forcing state)
     // to the other SIM. The page follows the pick after SimFade and starts on the data SIM.
     var simSlot by rememberSaveable { mutableIntStateOf(com.efira.app.modem.SimControl.dataSlot(context) ?: 0) }
@@ -387,6 +389,8 @@ private fun ModemPage(
     // Hoisted here so the floor plan survives leaving the map.
     val indoor = remember { IndoorState() }
     var pageOrder by remember { mutableStateOf(false) }
+    // The page picked in the page list, until the pager is on it; one just unhidden is not in the pager yet.
+    var goTo by remember { mutableStateOf<ModemPage?>(null) }
     var speedBar by rememberSaveable { mutableStateOf(false) }
     var speedFull by rememberSaveable { mutableStateOf(false) }
     val speedRunning by remember(services) {
@@ -994,9 +998,11 @@ private fun ModemPage(
                                     // Without root [ShownRows] tells it, by the codec or the packets.
                                     val calling = if (shownSource == SourceKind.SHIZUKU) ModemPage.RACH !in silent
                                         else inCall(sim.sim.slot, calls, sim.sim.diag, callsAt, rtpBySim)
-                                    val pages = remember(shownSource, sim.sim.mode, nsa(sim), sa(sim), sim.primary?.cell?.rat, l1, signalling, without, pageOrders, unserved, unserved && calling) {
+                                    val offered = remember(shownSource, sim.sim.mode, nsa(sim), sa(sim), sim.primary?.cell?.rat, l1, signalling, without, pageOrders, unserved, unserved && calling) {
                                         pagesFor(shownSource, sim, l1, pageOrders, without, signalling).let { all -> if (unserved) unservedPages(all, calling) else all }
                                     }
+                                    val set = pageSetOf(shownSource, sim, l1)
+                                    val pages = remember(offered, pagesHidden, set) { withoutHidden(offered, pagesHidden.of(set)) }
                                     val wait: (@Composable () -> Unit)? = if (serviceModeOn && !services.modem.shellL1) ({ ServiceModeWait(services.modem, sim.sim.slot) }) else null
                                     val slot = sim.sim.slot
                                     // Only known for the live modem. The setting changes at once, the gap only with the next round.
@@ -1019,7 +1025,6 @@ private fun ModemPage(
                                     // In columns (WideColumns) the column at the left turns its own pages, the cell table
                                     // first, apart from the pager beside it; a page stands in one of them at a time.
                                     val pinned = columns.pinned && pages.size >= 2
-                                    val set = pageSetOf(shownSource, sim, l1)
                                     val leftPage = if (!pinned) null else pageShowing(leftOnScreen, pages, set) ?: ModemPage.CELLS.takeIf { it in pages } ?: pages.first()
                                     val paged = if (pinned) pages.filter { it != leftPage } else pages
                                     // Beside the left column, the pages around its page: from the one before it on.
@@ -1111,6 +1116,23 @@ private fun ModemPage(
                                         val wanted = placed[0]?.let(paged::indexOf)?.takeIf { it >= 0 } ?: paged.indexOf(home).takeIf { it >= 0 }
                                             ?: if (pinned) besideLeft.also { placed[0] = paged.getOrNull(it) } else -1
                                         if (wanted >= 0 && wanted != pager.currentPage) pager.scrollToPage(wanted)
+                                    }
+                                    // After the effect above, so its scroll is the one that stays.
+                                    LaunchedEffect(goTo, paged, leftPage) {
+                                        val page = goTo ?: return@LaunchedEffect
+                                        val at = paged.indexOf(page)
+                                        if (at < 0 && page != leftPage) {
+                                            // Gone with a change of mode: no jump once it comes back.
+                                            if (page !in offered) goTo = null
+                                            return@LaunchedEffect
+                                        }
+                                        if (at >= 0) {
+                                            placed[0] = null
+                                            pager.scrollToPage(at)
+                                            // Already there, nothing settles anew.
+                                            paged.getOrNull(pager.currentPage)?.let { onScreen = contentOf(it, currentSet) }
+                                        }
+                                        goTo = null
                                     }
                                     if (left != null) LaunchedEffect(left, pages) {
                                         val wanted = leftPaged.indexOf(leftPage)
@@ -1369,7 +1391,7 @@ private fun ModemPage(
                                             }
                                         }
                                     }
-                                    val pageDots = PageDots(pages, pager, paged, set, shownSource, l1, span = columns.columns, beside = left, without = without, signalling = signalling, accessed = accessed)
+                                    val pageDots = PageDots(pages, pager, paged, set, shownSource, l1, span = columns.columns, beside = left, without = without, signalling = signalling, accessed = accessed, offered = offered)
                                     SideEffect { dots = pageDots }
                                     DisposableEffect(Unit) { onDispose { dots = null } }
                                 }
@@ -1776,7 +1798,10 @@ private fun ModemPage(
     // Only after the access page (or if it never showed).
     LogsHomeNotice(!accessPage, services)
     CustomizeSheet(customize, { customize = false }, services, keptWhileClosed(customize, sim), keptWhileClosed(customize, sims))
-    PageOrderSheet(pageOrder, { pageOrder = false }, services, dots?.let { PageOrderShown(it.set, it.source, it.l1, it.without, it.signalling, it.accessed) }, dots?.let { pageShowing(onScreen, it.pages, it.set) } ?: onScreen)
+    PageOrderSheet(pageOrder, { pageOrder = false }, services, dots?.let { PageOrderShown(it.set, it.source, it.l1, it.without, it.signalling, it.accessed, it.offered) }, dots?.let { pageShowing(onScreen, it.pages, it.set) ?: it.paged.getOrNull(it.pager.currentPage) } ?: onScreen) { page ->
+        goTo = page
+        pageOrder = false
+    }
 }
 
 /** [value] while [open], else the last open value, so a closed sheet doesn't recompose per reading. */
