@@ -1,6 +1,7 @@
 package com.efira.app.modem.qc
 
 import android.content.Context
+import com.efira.app.core.TypedPrefs
 
 /**
  * How a TDD carrier's frame is split between downlink and uplink (the share of time each way carries data), for the
@@ -77,5 +78,5 @@ object TddFrames {
         prefs(context).edit().clear().apply()
     }
 
-    private fun prefs(context: Context) = context.getSharedPreferences("tdd_frames", Context.MODE_PRIVATE)
+    private fun prefs(context: Context) = TypedPrefs(context, "tdd_frames")
 }

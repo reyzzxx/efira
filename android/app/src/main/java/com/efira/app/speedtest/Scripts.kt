@@ -6,6 +6,7 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.PowerManager
 import android.telephony.SubscriptionManager
+import com.efira.app.core.TypedPrefs
 import com.efira.app.modem.ModemJournal
 import com.efira.app.modem.ModemMonitor
 import com.efira.app.modem.SimSlots
@@ -24,6 +25,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -661,7 +663,7 @@ class Scripts(
     private val tests: SpeedTests,
     private val scope: CoroutineScope,
 ) {
-    private val prefs = context.getSharedPreferences("scripts", Context.MODE_PRIVATE)
+    private val prefs = TypedPrefs(context, "scripts")
     private val json = Json { ignoreUnknownKeys = true }
     private val calls = VoiceCalls(context)
 
@@ -726,7 +728,7 @@ class Scripts(
             else -> return emptyList()
         }
         val base = Script.newId()
-        return objects.take(MAX_SHARED).mapIndexedNotNull { index, each -> (each as? JsonObject)?.let { Script.fromJson(it, id = "$base-$index") } }
+        return objects.take(MAX_SHARED).mapIndexedNotNull { index, each -> whole(each) { Script.fromJson(it, id = "$base-$index") } }
     }
 
     /** Appends [found] after the existing scripts. */
@@ -1310,8 +1312,12 @@ class Scripts(
     // ───────────────────────────── Storage ─────────────────────────────
 
     private fun readScripts(): List<Script> = runCatching {
-        json.parseToJsonElement(prefs.getString("scripts", null) ?: "[]").jsonArray.mapNotNull { (it as? JsonObject)?.let { o -> Script.fromJson(o) } }
+        json.parseToJsonElement(prefs.getString("scripts", null) ?: "[]").jsonArray.mapNotNull { each -> whole(each) { Script.fromJson(it) } }
     }.getOrDefault(emptyList())
+
+    /** [read] of a script; null, for it alone, where a field is of a kind it can't be (a list for a name). */
+    private fun whole(each: JsonElement, read: (JsonObject) -> Script?): Script? =
+        (each as? JsonObject)?.let { runCatching { read(it) }.getOrNull() }
 
     private fun writeScripts() {
         prefs.edit().putString("scripts", buildJsonArray { _scripts.value.forEach { add(it.toJson()) } }.toString()).apply()

@@ -1,6 +1,7 @@
 package com.efira.app.modem
 
 import android.content.Context
+import com.efira.app.core.TypedPrefs
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
@@ -443,7 +444,7 @@ class PresetResult(
 
 /** Forcing templates saved on the phone, shared by both SIMs; [STARTERS] until the list is first edited. */
 class ForcingPresets private constructor(context: Context) {
-    private val prefs = context.getSharedPreferences("modem_forcing_presets", Context.MODE_PRIVATE)
+    private val prefs = TypedPrefs(context, "modem_forcing_presets")
     private val state = MutableStateFlow(read())
 
     val all: StateFlow<List<ForcingPreset>> get() = state

@@ -142,8 +142,9 @@ object SettingsFile {
     /** [kept]: reading the saved [before] copy, with its own marker and its empty parts. */
     private fun read(text: String, kept: Boolean): Parsed? {
         val root = runCatching { Json.parseToJsonElement(text.trim()).jsonObject }.getOrNull() ?: return null
-        if (root["efira"]?.jsonPrimitive?.contentOrNull != KIND) return null
-        if ((root["version"]?.jsonPrimitive?.intOrNull ?: 0) > VERSION) return null
+        fun plain(key: String) = root[key] as? JsonPrimitive
+        if (plain("efira")?.contentOrNull != KIND) return null
+        if ("version" in root && (plain("version")?.intOrNull ?: return null) > VERSION) return null
         val parts = root["parts"] as? JsonObject ?: return null
         val read = Part.entries.mapNotNull { part ->
             val files = parts[part.id] as? JsonObject ?: return@mapNotNull null
@@ -156,10 +157,10 @@ object SettingsFile {
         if (read.isEmpty()) return null
         return Parsed(
             read,
-            root["made"]?.jsonPrimitive?.longOrNull,
-            root["device"]?.jsonPrimitive?.contentOrNull?.take(80),
-            root["app"]?.jsonPrimitive?.contentOrNull?.take(60),
-            if (kept) root["before"]?.jsonPrimitive?.contentOrNull.let { id -> Before.entries.firstOrNull { it.id == id } ?: Before.IMPORT } else null,
+            plain("made")?.longOrNull,
+            plain("device")?.contentOrNull?.take(80),
+            plain("app")?.contentOrNull?.take(60),
+            if (kept) plain("before")?.contentOrNull.let { id -> Before.entries.firstOrNull { it.id == id } ?: Before.IMPORT } else null,
         )
     }
 
@@ -265,7 +266,7 @@ object SettingsFile {
             "bool" -> (value as? JsonPrimitive)?.booleanOrNull
             "int" -> (value as? JsonPrimitive)?.intOrNull
             "long" -> (value as? JsonPrimitive)?.longOrNull
-            "float" -> (value as? JsonPrimitive)?.doubleOrNull?.toFloat()
+            "float" -> (value as? JsonPrimitive)?.doubleOrNull?.toFloat()?.takeIf { it.isFinite() }
             "string" -> (value as? JsonPrimitive)?.takeIf { it.isString }?.content
             "strings" -> (value as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }?.toSet()
             else -> null

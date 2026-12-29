@@ -15,6 +15,7 @@ import android.system.Os
 import android.system.OsConstants
 import android.telephony.SubscriptionManager
 import com.efira.app.BuildConfig
+import com.efira.app.core.TypedPrefs
 import com.efira.app.modem.ModemMonitor
 import com.efira.app.modem.ModemState
 import com.efira.app.modem.Rat
@@ -631,7 +632,7 @@ internal class HttpStatus(val code: Int) : IOException(if (code == 429) "HTTP 42
  * mobile data the modem is read throughout, so the result records the cells it was measured on.
  */
 class SpeedTests(private val context: Context, private val modem: ModemMonitor, private val scope: CoroutineScope) {
-    private val prefs = context.getSharedPreferences("speedtest", Context.MODE_PRIVATE)
+    private val prefs = TypedPrefs(context, "speedtest")
 
     /** Agreed terms and tests per provider: kept out of the settings file, which carries [prefs]. */
     private val agreed = context.getSharedPreferences("speedtest_agreed", Context.MODE_PRIVATE)

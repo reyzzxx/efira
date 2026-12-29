@@ -56,7 +56,7 @@ class CellFiles(private val context: Context, private val scope: CoroutineScope)
     }
 
     private val dir = File(context.filesDir, "cell_files")
-    private val prefs = context.getSharedPreferences("cell_files", Context.MODE_PRIVATE)
+    private val prefs = TypedPrefs(context, "cell_files")
 
     private val list = MutableStateFlow<List<Entry>>(emptyList())
     val files: StateFlow<List<Entry>> = list

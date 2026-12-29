@@ -176,7 +176,7 @@ class SimScoped<T> internal constructor(
 
 /** Preferences, kept between runs. */
 class Settings(private val context: Context) {
-    private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    private val prefs = TypedPrefs(context, "settings")
 
     private val _theme = MutableStateFlow(ThemeMode.entries.firstOrNull { it.name == prefs.getString("theme", null) } ?: ThemeMode.SYSTEM)
     val theme: StateFlow<ThemeMode> = _theme
@@ -459,10 +459,10 @@ class Settings(private val context: Context) {
         }
 
     private fun scopedInt(key: String, default: Int): SimScoped<Int> =
-        scoped(key, intValue(key, default), { prefs.getInt(it, default) }) { own, value -> putInt(own, value) }
+        scoped(key, intValue(key, default), prefs::intOrNull) { own, value -> putInt(own, value) }
 
     private fun scopedBool(key: String, default: Boolean): SimScoped<Boolean> =
-        scoped(key, boolValue(key, default), { prefs.getBoolean(it, default) }) { own, value -> putBoolean(own, value) }
+        scoped(key, boolValue(key, default), prefs::booleanOrNull) { own, value -> putBoolean(own, value) }
 
     fun setTheme(value: ThemeMode) {
         _theme.value = value
