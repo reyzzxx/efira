@@ -60,7 +60,7 @@ class LogStore internal constructor(
         val startedAt: Long?,
         val endedAt: Long?,
         val device: String?,
-        /** No records (the app died before the first write), or not a modem log. */
+        /** Nothing in it (the app died before the first write). A log that could not be read is not known to be empty. */
         val empty: Boolean = false,
         /** An anonymized copy ([AnonymousLog]). */
         val anonymous: Boolean = false,
@@ -362,13 +362,16 @@ class LogStore internal constructor(
         val opened = runCatching { LogFormat.open(file) }.getOrNull()
         val entry = Entry(
             file, null, isSaved, file.nameWithoutExtension, length,
-            opened?.meta?.startedAt?.takeIf { it > 0 } ?: opened?.firstAt, opened?.lastAt, opened?.meta?.device?.ifEmpty { null },
-            empty = opened == null || opened.chunks.isEmpty(),
+            opened?.meta?.startedAt?.takeIf { it > 0 } ?: opened?.firstAt ?: modified.takeIf { opened == null && it > 0 }, opened?.lastAt,
+            opened?.meta?.device?.ifEmpty { null },
+            // Read to its end, that is: behind a damaged first chunk the records may still be there.
+            empty = if (opened == null) length == 0L else opened.chunks.isEmpty() && opened.diag.isEmpty() && opened.readTo == opened.size,
             anonymous = opened?.meta?.anonymous == true,
             folder = folder,
             diag = opened?.diag?.isNotEmpty() == true,
         )
-        known[file.path] = Triple(length, modified, entry)
+        // Not kept when it could not be read: the reason may pass (no memory left, a storage error).
+        if (opened != null) known[file.path] = Triple(length, modified, entry)
         return entry
     }
 
@@ -923,8 +926,10 @@ class LogStore internal constructor(
 
     /**
      * Deletes unsaved sessions beyond the last [KEPT_SESSIONS] (live ones count but stay) or past [KEPT_BYTES] in total.
-     * Those of other installs ([others]) count too. Logs the app couldn't close (killed, the usual end on a phone) get
-     * their open end packed; ended ones move into the chosen folder. Live logs are never touched ([writing]).
+     * Those of other installs ([others]) count too, and so does one that could not be read: a later version, or the next
+     * try, may read it. Only one known to hold nothing goes at once. Logs the app couldn't close (killed, the usual end
+     * on a phone) get their open end packed; ended ones move into the chosen folder. Live logs are never touched
+     * ([writing]).
      */
     @Synchronized
     fun prune() {

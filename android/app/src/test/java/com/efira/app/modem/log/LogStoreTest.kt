@@ -11,6 +11,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
+import java.io.RandomAccessFile
 import java.lang.reflect.Proxy
 import java.nio.file.Files
 
@@ -84,6 +85,80 @@ class LogStoreTest {
         assertEquals(66, back.size)
         assertEquals(at, back.last().at)
         assertEquals((1..66).map { "line ${1_000_000L + it * 1_000L}" }, back.map { (it as AppRecord).text })
+    }
+
+    /** An ended unsaved session of a few records. */
+    private fun ended(store: LogStore): File {
+        val file = store.newSession(1_000_000)
+        val live = ModemSession.live(file, meta, ModemProcessor(decoder), SdmState())
+        for (k in 1..6) live.addApp(1_000_000L + k, -1, "line $k")
+        live.close()
+        store.closed(file)
+        return file
+    }
+
+    @Test
+    fun aPruneKeepsWhatItCannotRead() {
+        val dir = temp()
+        // Written by a later version of the app: only that one reads it.
+        val newer = ended(LogStore(Folders(dir)))
+        RandomAccessFile(newer, "rw").use { it.seek(6); it.write(LogFormat.VERSION + 1) }
+        // A byte of the header's JSON lost.
+        val damaged = ended(LogStore(Folders(dir)))
+        RandomAccessFile(damaged, "rw").use { it.seek(12); it.write(0) }
+        val store = LogStore(Folders(dir))
+        store.prune()
+        assertTrue(newer.exists())
+        assertTrue(damaged.exists())
+        // Listed, by the time of the file.
+        val listed = store.listing().entries.associateBy { it.file!!.name }
+        assertEquals(setOf(newer.name, damaged.name), listed.keys)
+        assertTrue(listed.values.none { it.empty })
+        assertEquals(newer.lastModified(), listed.getValue(newer.name).startedAt)
+        // They count as sessions: the third newer one takes the oldest's place.
+        newer.setLastModified(1_000)
+        damaged.setLastModified(2_000)
+        repeat(LogStore.KEPT_SESSIONS - 1) { ended(store) }
+        store.prune()
+        assertFalse(newer.exists())
+        assertTrue(damaged.exists())
+    }
+
+    /** Its header is whole, the first chunk's is not: the records behind it are still there. */
+    @Test
+    fun aPruneKeepsALogDamagedAtItsFirstChunk() {
+        val store = LogStore(Folders(temp()))
+        val damaged = ended(store)
+        val chunk = LogFormat.open(damaged).chunks.single()
+        RandomAccessFile(damaged, "rw").use { it.seek(chunk.offset - LogFormat.CHUNK_HEADER); it.write(0) }
+        // Cut short within its only chunk.
+        val short = ended(store)
+        RandomAccessFile(short, "rw").use { it.setLength(LogFormat.open(short).chunks.single().offset + 5) }
+        for (file in listOf(damaged, short)) assertTrue(LogFormat.open(file).chunks.isEmpty())
+        store.prune()
+        assertTrue(damaged.exists())
+        assertTrue(short.exists())
+    }
+
+    @Test
+    fun aPruneKeepsALogOfRawDiagAlone() {
+        val store = LogStore(Folders(temp()))
+        val raw = ByteArray(5_000) { (it * 31).toByte() }
+        val file = store.newSession(1_000_000)
+        LogWriter(file, meta).use { it.insert(LogFormat.pack(raw, raw.size, 1, 1_000_000, 1_000_005, kind = LogFormat.DIAG), ByteArray(0)) }
+        store.closed(file)
+        // The app died before the first write: with the header alone, or before even that.
+        val header = store.newSession(1_000_010)
+        LogWriter(header, meta).close()
+        store.closed(header)
+        val nothing = store.newSession(1_000_020)
+        nothing.createNewFile()
+        store.closed(nothing)
+        store.prune()
+        assertTrue(file.exists())
+        assertFalse(header.exists())
+        assertFalse(nothing.exists())
+        assertTrue(store.listing().entries.single().diag)
     }
 
     @Test
