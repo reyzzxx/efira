@@ -19,6 +19,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.file.Files
+import java.util.concurrent.ExecutorService
 import kotlin.random.Random
 
 /**
@@ -193,6 +194,77 @@ class RawDiagLogTest {
         assertArrayEquals(byteArrayOf(0x98.toByte(), 1, 0, 0, 1, 0, 0, 0, 0x60, event.size.toByte(), 0) + event, packets[1])
         // No SIM given: no header.
         assertArrayEquals(byteArrayOf(0x10, 0, second.size.toByte(), (second.size shr 8).toByte()) + second, packets[2])
+    }
+
+    /** The last raw DIAG is still being packed when the waiting thread is interrupted: the file is not free before it is in. */
+    @Test
+    fun theLastRawDiagIsWrittenHoweverLongItTakesToPack() {
+        val file = File(temp(), "slow.mlog")
+        val live = ModemSession.live(file, meta, ModemProcessor(decoder), SdmState())
+        val snapshot = snapshot(1_001_000, -90.0)
+        live.addReading(CellsRecord(snapshot), Reading.Cells(snapshot))
+        live.addDiag(DiagRecord(1_001_001, DiagRecord.SHANNON, entry(0x7F, 1, 5, byteArrayOf(0x7F, 1, 2, 0x7E))))
+        val slow = java.util.concurrent.CountDownLatch(1)
+        live.diagPacker!!.execute { slow.await() }
+        val stillInterrupted = java.util.concurrent.atomic.AtomicBoolean()
+        val closing = Thread { live.close(); stillInterrupted.set(Thread.currentThread().isInterrupted) }.apply { start() }
+        closing.join(200)
+        closing.interrupt()
+        closing.join(200)
+        assertTrue("closed before its last chunk was packed", closing.isAlive)
+        slow.countDown()
+        closing.join()
+        assertTrue(stillInterrupted.get())
+        val opened = LogFormat.open(file)
+        assertEquals(1, opened.chunks.size)
+        assertEquals(1, opened.diag.size)
+    }
+
+    /** A part cut from a log still written ([LogCut]) has its raw DIAG up to then too. */
+    @Test
+    fun aCheckpointWaitsForTheRawDiagBeingPacked() {
+        val file = File(temp(), "checkpoint.mlog")
+        val live = ModemSession.live(file, meta, ModemProcessor(decoder), SdmState())
+        val snapshot = snapshot(1_001_000, -90.0)
+        live.addReading(CellsRecord(snapshot), Reading.Cells(snapshot))
+        live.addDiag(DiagRecord(1_001_001, DiagRecord.SHANNON, entry(0x7F, 1, 5, byteArrayOf(0x7F, 1, 2, 0x7E))))
+        val slow = java.util.concurrent.CountDownLatch(1)
+        live.diagPacker!!.execute { slow.await() }
+        val cutting = Thread { live.checkpoint() }.apply { start() }
+        cutting.join(200)
+        assertTrue("went on before the raw DIAG was packed", cutting.isAlive)
+        slow.countDown()
+        cutting.join()
+        assertEquals(1, LogFormat.open(file, openEnd = false).diag.size)
+        live.close()
+        // Ended meanwhile: all is in the file.
+        assertEquals(null, live.checkpoint())
+    }
+
+    /** The disk fills up between the records and the raw DIAG beside them, of which a part has to tell. */
+    @Test
+    fun rawDiagThatNeverReachedTheDiskIsToldOf() {
+        fun of(owner: Any, field: String): Any = owner.javaClass.getDeclaredField(field).apply { isAccessible = true }.get(owner)!!
+        val file = File(temp(), "full.mlog")
+        val live = ModemSession.live(file, meta, ModemProcessor(decoder), SdmState())
+        fun add(at: Long) {
+            val snapshot = snapshot(at, -90.0)
+            live.addReading(CellsRecord(snapshot), Reading.Cells(snapshot))
+            live.addDiag(DiagRecord(at + 1, DiagRecord.SHANNON, entry(0x7F, 1, 5, byteArrayOf(0x7F, 1, 2, 0x7E))))
+        }
+        add(1_001_000)
+        assertEquals(null, live.checkpoint())
+        add(1_002_000)
+        live.diagPacker!!.execute {
+            while (LogFormat.open(file, openEnd = false).chunks.size < 2) Thread.sleep(5)
+            (of(live, "io") as ExecutorService).submit {}.get()
+            (of(of(live, "writer"), "out") as RandomAccessFile).close()
+        }
+        assertEquals(1_002_001L, live.checkpoint())
+        // The next time too, and not where it is left out.
+        assertEquals(1_002_001L, live.checkpoint())
+        assertEquals(null, live.checkpoint(diag = false))
+        live.close()
     }
 
     @Test

@@ -28,6 +28,7 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 
 /**
@@ -580,11 +581,15 @@ class ModemSession private constructor(
     /** The open raw-DIAG chunk, separate from the records'; inserted before the open end when full ([sealDiag]). */
     private val diagBuilder = ChunkBuilder()
 
+    /** The raw-DIAG chunks sealed so far, and by number when those begin that are not on disk (yet). */
+    private var diagSealed = 0
+    private val diagPending = HashMap<Int, Long>()
+
     /** Raw DIAG bytes waiting to be packed and written. */
     private val diagWaiting = java.util.concurrent.atomic.AtomicLong()
 
-    /** Packs raw DIAG off the writing thread, which keeps appending records meanwhile. */
-    private val diagPacker: ExecutorService? = writer?.let { Executors.newSingleThreadExecutor { task -> Thread(task, "modem-log-diag").apply { isDaemon = true } } }
+    /** Packs raw DIAG off the writing thread, which keeps appending records meanwhile (tests hold it up). */
+    internal val diagPacker: ExecutorService? = writer?.let { Executors.newSingleThreadExecutor { task -> Thread(task, "modem-log-diag").apply { isDaemon = true } } }
 
     /** Raw DIAG bytes dropped since the last note in the log, because packing couldn't keep up. */
     private var diagLeftOut = 0L
@@ -615,6 +620,8 @@ class ModemSession private constructor(
         val sealed = diagBuilder.seal() ?: return
         val target = writer ?: return
         val size = sealed.raw.size.toLong()
+        val number = diagSealed++
+        diagPending[number] = sealed.firstAt
         diagWaiting.addAndGet(size)
         diagPacker?.execute {
             // When behind (a modem asked for everything sends megabytes a second): fastest DEFLATE, which runs in the
@@ -630,7 +637,10 @@ class ModemSession private constructor(
                 val open = builder.openBytes()
                 io?.execute {
                     try {
-                        if (packed != null && !writeFailed) target.insert(packed, open)
+                        if (packed != null && !writeFailed) {
+                            target.insert(packed, open)
+                            synchronized(lock) { diagPending.remove(number) }
+                        }
                     } catch (_: IOException) {
                         writeFailed = true
                     } finally {
@@ -641,43 +651,62 @@ class ModemSession private constructor(
         }
     }
 
-    /** Ends the session: writes the last chunks and closes the file. Blocks until writing finishes. */
+    /**
+     * Ends the session: writes the last chunks and closes the file. Blocks until that is done, however long the phone
+     * takes to pack and write: from then on the log may be packed again, moved or deleted.
+     */
     fun close() {
         synchronized(lock) {
-            if (closed) return
-            process(tickTimes.rest())
-            sealDiag()
-            seal()
-            closed = true
+            if (!closed) {
+                process(tickTimes.rest())
+                sealDiag()
+                seal()
+                closed = true
+                // The packer's last task: its last raw-DIAG chunks are with the writing thread by then, which closes the
+                // file after its last write.
+                diagPacker?.execute {
+                    io?.execute { writer?.close() }
+                    io?.shutdown()
+                }
+                diagPacker?.shutdown()
+            }
         }
-        // The packer hands its last raw-DIAG chunks to the writing thread before that one shuts down.
-        diagPacker?.shutdown()
-        runCatching { diagPacker?.awaitTermination(30, TimeUnit.SECONDS) }
-        io?.shutdown()
-        runCatching { io?.awaitTermination(30, TimeUnit.SECONDS) }
-        writer?.close()
+        awaitEnd()
+    }
+
+    /** Waits for the packer and the writing thread to end. Told to stop waiting, it goes on: until then the file is not free. */
+    private fun awaitEnd() {
+        var interrupted = false
+        for (thread in listOfNotNull(diagPacker, io)) while (!thread.isTerminated) {
+            try {
+                thread.awaitTermination(1, TimeUnit.HOURS)
+            } catch (_: InterruptedException) {
+                interrupted = true
+            }
+        }
+        if (interrupted) Thread.currentThread().interrupt()
     }
 
     /**
      * Seals the open chunks and waits until they are on disk: the file then holds all but the newest records
      * ([LogCut] of a log being written). Returns the time of the earliest record that did not get there (the disk is
-     * full), null if all did. Blocking.
+     * full), raw DIAG only with [diag]; null if all did. Blocking.
      */
-    fun checkpoint(): Long? {
-        val sealed = synchronized(lock) {
+    fun checkpoint(diag: Boolean = true): Long? {
+        val (sealed, sealedDiag) = synchronized(lock) {
             if (writer == null) return null
             if (!closed) {
                 sealDiag()
                 seal()
             }
-            chunks.size
+            chunks.size to diagSealed
         }
-        // Shut down meanwhile (the log ended): close() writes everything, and is waited for.
-        if (runCatching { drain() }.isFailure) runCatching {
-            if (diagPacker?.isShutdown == true) diagPacker.awaitTermination(30, TimeUnit.SECONDS)
-            if (io?.isShutdown == true) io.awaitTermination(30, TimeUnit.SECONDS)
+        drain()
+        return synchronized(lock) {
+            val records = pending.filterKeys { it < sealed }.values.map { records -> records.minOf { it.at } }
+            val raw = if (diag) diagPending.filterKeys { it < sealedDiag }.values else emptyList()
+            (records + raw).minOrNull()
         }
-        return synchronized(lock) { pending.filterKeys { it < sealed }.values.minOfOrNull { records -> records.minOf { it.at } } }
     }
 
     /**
@@ -735,10 +764,15 @@ class ModemSession private constructor(
         return (listOfNotNull(mode) + blocks).mapNotNull(com.efira.app.modem.sec.SdmDecode::rawOf).map(::SignalRecord)
     }
 
-    /** Waits for the writing thread to catch up (tests read the file meanwhile). */
+    /** Waits for the packer, then the writing thread to catch up (tests read the file meanwhile). */
     internal fun drain() {
-        diagPacker?.submit {}?.get(30, TimeUnit.SECONDS)
-        io?.submit {}?.get(30, TimeUnit.SECONDS)
+        try {
+            diagPacker?.submit {}?.get()
+            io?.submit {}?.get()
+        } catch (_: RejectedExecutionException) {
+            // Shut down meanwhile (the log ended): close() writes everything.
+            awaitEnd()
+        }
     }
 
     val bytesOnDisk: Long get() = file.length()

@@ -134,7 +134,7 @@ internal fun CutSheet(request: CutRequest?, services: EfiraApp.Services, onDismi
             var part: File? = null
             try {
                 // A log being recorded: what came so far goes to disk first, so it is read from the file.
-                val unwritten = withContext(Dispatchers.IO) { if (cut.live) cut.session.checkpoint() else null }
+                val unwritten = withContext(Dispatchers.IO) { if (cut.live) cut.session.checkpoint(diag) else null }
                 val gaps = withContext(Dispatchers.IO) {
                     val target = store.partFile(wanted).also { part = it }
                     val lead = if (range.first == Long.MIN_VALUE) emptyList() else cut.session.lead(cut.from, cut.to)
