@@ -221,7 +221,7 @@ object CollectedCells {
         val rows = lines.filter { it.isNotBlank() }.iterator()
         if (!rows.hasNext()) return emptyList()
         val at = CellFileParser.splitRow(rows.next(), ';').withIndex().associate { (index, name) -> name.trim() to index }
-        return rows.asSequence().mapNotNull { row ->
+        val cells = rows.asSequence().mapNotNull { row ->
             val fields = CellFileParser.splitRow(row, ';')
             fun text(column: String): String = at[column]?.let(fields::getOrNull).orEmpty()
             fun number(column: String): Int = text(column).toIntOrNull() ?: -1
@@ -240,6 +240,7 @@ object CollectedCells {
                 joined = text(JOINED).ifEmpty { null }, named = text(NAMED).ifEmpty { null }, turned = text(TURNED) == "1", split = number(SPLIT).let { if (it >= NodeSplit.FIRST) it else 0 },
             )
         }.toList()
+        return NodeSplit.apart(cells)
     }
 
     private fun day(text: String): LocalDate? = runCatching { LocalDate.parse(text) }.getOrNull()

@@ -41,6 +41,33 @@ class NodeSplitTest {
         assertTrue(NodeSplit.whole(split, setOf(split.of(3).nodeKey)).of(3).saysAs(cells.of(3)))
     }
 
+    /** 1&1 numbers up to four masts as one eNB (cells 1–6, 7–12 …): cells split off two of them stand on two more. */
+    @Test
+    fun partsOfTwoMastsWithOneNumberAreNotOne() {
+        fun cell(number: Long, lat: Double) = CollectedCell.ofItsOwnSite(met(number, 10 + number.toInt()).copy(mcc = "262", mnc = "23"), 24, day)!!.placedAt(lat, 8.0, 0)
+        val all = listOf(cell(1, 50.0), cell(2, 50.0), cell(7, 51.0), cell(8, 51.0)).byKey()
+        val one = NodeSplit.split(all, setOf(all.of(2).key), 50.1, 8.0)
+        val both = NodeSplit.split(one, setOf(one.of(8).key), 51.1, 8.0)
+        assertEquals(4, both.values.map { it.nodeKey }.distinct().size)
+        assertEquals(listOf("eNB 1000 #2/2 50.10", "eNB 1000 #3/8 51.10"), both.told().filter { "#" in it })
+        // Split in one go they stand together, as two parts.
+        val together = NodeSplit.split(all, setOf(all.of(2).key, all.of(8).key), 50.5, 8.0)
+        assertEquals(4, together.values.map { it.nodeKey }.distinct().size)
+        assertEquals(listOf(50.5, 50.5), listOf(together.of(2).lat, together.of(8).lat))
+        assertEquals(1, setOf(together.of(2).joined, together.of(8).joined, together.of(2).nodeKey.text).size)
+        assertEquals(50.0, NodeSplit.whole(together, setOf(together.of(2).nodeKey)).of(2).lat, 0.0)
+        assertEquals(50.5, NodeSplit.whole(together, setOf(together.of(2).nodeKey)).of(8).lat, 0.0)
+        // Each goes back alone.
+        val back = NodeSplit.whole(both, setOf(both.of(2).nodeKey))
+        assertEquals(50.0, back.of(2).lat, 0.0)
+        assertEquals(51.1, back.of(8).lat, 0.0)
+        // The next cell of a split one gets a part of its own as well; one of a whole mast does not.
+        val met = CollectedCells.after(one, met(9, 19).copy(mcc = "262", mnc = "23"), day, FileCellIndex.Lacking.Site, 24)
+        assertEquals(one.of(7).nodeKey, met.of(9).nodeKey)
+        val own = CollectedCells.after(both, met(9, 19).copy(mcc = "262", mnc = "23"), day, FileCellIndex.Lacking.Site, 24)
+        assertEquals("eNB 1000 #4", own.of(9).site)
+    }
+
     @Test
     fun theNameStaysWithTheRest() {
         val named = MastJoin.named(cells, setOf(cells.of(1).nodeKey), "Old Mill")

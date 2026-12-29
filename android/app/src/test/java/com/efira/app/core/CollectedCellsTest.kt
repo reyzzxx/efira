@@ -20,6 +20,41 @@ class CollectedCellsTest {
         address = "Main street 1; yard", lat = 50.123456789, lon = 10.654321, first = day, last = day.plusDays(1), description = "Rooftop",
     )
 
+    private fun part(cell: Long, lat: Double, split: Int = 5): CollectedCell {
+        val met = RadioCell(Rat.LTE, CellRole.PRIMARY, "262", "23", tac = 7, cellId = 1000L * 256 + cell, pci = 11, arfcn = 1300)
+        return CollectedCell.ofItsOwnSite(met, 24, day)!!.inPart(split).called(null).placedAt(lat, 8.0, 0)
+    }
+
+    private fun saved(cells: List<CollectedCell>) = buildString { CollectedCells.write(this, cells, joins = true) { "new" } }
+    private fun loaded(cells: List<CollectedCell>) = CollectedCells.read(saved(cells).lineSequence())
+
+    /** Two 1&1 masts of one eNB number, each with cells split off, as older versions numbered them. */
+    @Test
+    fun partsOfTwoMastsWithOneNumberAreToldApart() {
+        val old = listOf(part(1, 50.0, 0), part(2, 50.1), part(7, 51.0, 0), part(8, 51.1).called("Mill; north").aimed(120))
+        val read = loaded(old)
+        assertEquals(listOf(0, 5, 0, 6), read.map { it.split })
+        assertTrue(read.last().saysAs(old.last().inPart(6)))
+        assertEquals(saved(read), saved(loaded(read)))
+        assertEquals(saved(read), saved(loaded(old.reversed()).reversed()))
+        // One mast's cells stay together, and a number that is taken is left out.
+        val more = loaded(listOf(part(2, 50.1), part(8, 51.1), part(9, 51.1), part(14, 52.1, 6)))
+        assertEquals(listOf("eNB 1000 #2", "eNB 1000 #4", "eNB 1000 #4", "eNB 1000 #3"), more.map { it.site })
+    }
+
+    @Test
+    fun partsThatMayBeOneMastStayAsWritten() {
+        val a = part(2, 50.1)
+        val b = part(8, 51.1)
+        val mast = a.nodeKey.text
+        for (cells in listOf(
+            listOf(a, b.inPart(7)), listOf(a, part(3, 51.1)), listOf(a, part(8, 50.1)), listOf(a, b, part(9, 51.2)),
+            listOf(a, b.placedAt(51.1, 8.0, 25)), listOf(a, b.placedAt(Double.NaN, Double.NaN, 0)),
+            listOf(a, b.placedAt(51.1, 8.0, 0, MastJoin.ON_FILE)), listOf(a.placedAt(50.1, 8.0, 0, mast), b.placedAt(51.1, 8.0, 0, mast)),
+            listOf(a, b, part(14, 52.0, 0).placedAt(52.0, 8.0, 0, mast)),
+        )) assertEquals(saved(cells), saved(loaded(cells)))
+    }
+
     @Test
     fun aFileOfThemIsReadBackAndIsACellFile() {
         val cells = listOf(cell(CellTech.NR, (40_000L shl 14) or 213, bits = 22), cell(CellTech.LTE, 10_000L * 256 + 2, site = "The \"tower\""))
