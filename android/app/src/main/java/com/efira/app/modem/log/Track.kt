@@ -13,72 +13,80 @@ class Timed<T>(val at: Long, val value: T)
  * some of which tell seconds late.
  */
 internal class Track<T>(private val atOf: (T) -> Long) {
-    @Volatile
-    private var items: Array<Any?> = arrayOfNulls(16)
+    /**
+     * The first [size] items and their search keys, in arrays with room for more. A reader takes one of these and all it
+     * needs from it: each part taken from the track by itself, the arrays may be too short for the size.
+     */
+    private class Held(val items: Array<Any?>, val keys: LongArray, size: Int) {
+        /** Set last: what it counts is in the arrays then. */
+        @Volatile
+        var size = size
+
+        /** How many items came at or before [at]. */
+        fun count(at: Long): Int {
+            var low = 0
+            var high = size
+            while (low < high) {
+                val middle = (low + high) ushr 1
+                if (keys[middle] <= at) low = middle + 1 else high = middle
+            }
+            return low
+        }
+    }
 
     @Volatile
-    private var keys = LongArray(16)
+    private var held = Held(arrayOfNulls(16), LongArray(16), 0)
 
-    @Volatile
-    var size = 0
-        private set
+    val size: Int get() = held.size
 
     fun add(item: T) {
-        val count = size
-        if (count == items.size) {
-            items = items.copyOf(count * 2)
-            keys = keys.copyOf(count * 2)
-        }
-        items[count] = item
-        keys[count] = if (count == 0) atOf(item) else maxOf(atOf(item), keys[count - 1])
-        size = count + 1
+        val before = held
+        val count = before.size
+        val now = if (count < before.items.size) before else Held(before.items.copyOf(count * 2), before.keys.copyOf(count * 2), count)
+        now.items[count] = item
+        now.keys[count] = if (count == 0) atOf(item) else maxOf(atOf(item), now.keys[count - 1])
+        now.size = count + 1
+        held = now
     }
 
     /** Adds [item] among the others by its time: one that is told late. Lists given out before stay as they are. */
     fun insert(item: T) {
         val at = atOf(item)
-        val place = count(at)
-        val count = size
+        val now = held
+        val count = now.size
+        val place = now.count(at)
         if (place == count) return add(item)
-        val room = if (count == items.size) count * 2 else items.size
-        val placed = arrayOfNulls<Any?>(room)
-        val placedKeys = LongArray(room)
-        items.copyInto(placed, 0, 0, place)
-        keys.copyInto(placedKeys, 0, 0, place)
-        placed[place] = item
-        placedKeys[place] = at
-        items.copyInto(placed, place + 1, place, count)
-        keys.copyInto(placedKeys, place + 1, place, count)
-        items = placed
-        keys = placedKeys
-        size = count + 1
+        val room = if (count == now.items.size) count * 2 else now.items.size
+        val placed = Held(arrayOfNulls(room), LongArray(room), count + 1)
+        now.items.copyInto(placed.items, 0, 0, place)
+        now.keys.copyInto(placed.keys, 0, 0, place)
+        placed.items[place] = item
+        placed.keys[place] = at
+        now.items.copyInto(placed.items, place + 1, place, count)
+        now.keys.copyInto(placed.keys, place + 1, place, count)
+        held = placed
     }
 
     /** How many items came at or before [at]. */
-    fun count(at: Long): Int {
-        val known = size
-        val sorted = keys
-        var low = 0
-        var high = known
-        while (low < high) {
-            val middle = (low + high) ushr 1
-            if (sorted[middle] <= at) low = middle + 1 else high = middle
-        }
-        return low
-    }
+    fun count(at: Long): Int = held.count(at)
 
-    fun upTo(at: Long): List<T> = View(items, count(at))
+    fun upTo(at: Long): List<T> = held.let { View(it.items, it.count(at)) }
 
-    fun all(): List<T> = View(items, size)
+    fun all(): List<T> = held.let { View(it.items, it.size) }
 
     /** The last item at or before [at]; null before the first. */
-    fun last(at: Long): T? = count(at).takeIf { it > 0 }?.let { get(it - 1) }
+    @Suppress("UNCHECKED_CAST")
+    fun last(at: Long): T? {
+        val now = held
+        val count = now.count(at)
+        return if (count > 0) now.items[count - 1] as T else null
+    }
 
     @Suppress("UNCHECKED_CAST")
-    operator fun get(index: Int): T = items[index] as T
+    operator fun get(index: Int): T = held.items[index] as T
 
     /** The search key of item [index]. */
-    fun keyAt(index: Int): Long = keys[index]
+    fun keyAt(index: Int): Long = held.keys[index]
 
     private class View<T>(private val items: Array<Any?>, override val size: Int) : AbstractList<T>(), RandomAccess {
         @Suppress("UNCHECKED_CAST")
