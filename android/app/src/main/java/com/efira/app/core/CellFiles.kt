@@ -410,15 +410,16 @@ class CellFiles(private val context: Context, private val scope: CoroutineScope)
      */
     suspend fun merge(progress: (Float) -> Unit = {}): List<Merged> = withContext(Dispatchers.IO) {
         val files = mergeable(index.value, known.value)
-        files.entries.mapIndexed { at, (entry, all) ->
-            val cells = all.cells
-            fun done(share: Float) = progress((at + share) / files.size)
-            val table = entry.data!!.table
-            val kept = File(dir, entry.id)
-            val next = File(dir, entry.id + NEXT)
-            val network = entry.network?.let(::networkOf)
-            try {
-                val result = next.outputStream().buffered(1 shl 16).use { out ->
+        fun next(entry: Entry) = File(dir, entry.id + NEXT)
+        try {
+            // All of them are written and read again before the first takes its file's place.
+            val written = files.entries.mapIndexed { at, (entry, all) ->
+                val cells = all.cells
+                fun done(share: Float) = progress((at + share) / files.size)
+                val table = entry.data!!.table
+                val kept = File(dir, entry.id)
+                val network = entry.network?.let(::networkOf)
+                val result = next(entry).outputStream().buffered(1 shl 16).use { out ->
                     CellFileMerge.merge(
                         { kept.inputStream() }, out, network, cells.filter { it.was != null }.map { it.cell }, cells.filter { it.was == null }.map { it.cell },
                         bandOf = { tech, channel -> (0 until table.cellCount).firstOrNull { table.channel(it) == channel && table.tech(it) == tech }?.let(table::band) }, all.details,
@@ -428,21 +429,24 @@ class CellFiles(private val context: Context, private val scope: CoroutineScope)
                     }
                 }
                 val data = try {
-                    parse(next, entry.network) { done(WRITING_SHARE + it * (1 - WRITING_SHARE)) }
+                    parse(next(entry), entry.network) { done(WRITING_SHARE + it * (1 - WRITING_SHARE)) }
                 } catch (_: TooManyRows) {
                     null
                 }
-                withContext(kotlinx.coroutines.NonCancellable) {
-                    val bytes = next.length()
-                    if (!next.renameTo(kept)) throw IOException("not renamed")
+                Triple(entry, result, data)
+            }
+            withContext(kotlinx.coroutines.NonCancellable) {
+                written.map { (entry, result, data) ->
+                    val bytes = next(entry).length()
+                    if (!next(entry).renameTo(File(dir, entry.id))) throw IOException("not renamed")
                     list.update { entries -> entries.map { if (it.id == entry.id) it.with(data = data ?: it.data, bytes = bytes) else it } }
                     // Read again, the file has them and they go by themselves; not read, they must not be written in twice.
                     if (data == null) found.update { it - result.cells }
+                    Merged(entry, result.changed, result.added, read = data != null)
                 }
-                Merged(entry, result.changed, result.added, read = data != null)
-            } finally {
-                next.delete()
             }
+        } finally {
+            for (entry in files.keys) next(entry).delete()
         }
     }
 
