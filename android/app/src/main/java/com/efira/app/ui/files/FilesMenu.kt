@@ -134,7 +134,7 @@ fun rememberFileActions(
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             val saved = withContext(Dispatchers.IO) {
-                runCatching { context.contentResolver.openOutputStream(uri)?.use { it.write(CellFiles.TEMPLATE.toByteArray()) } }.isSuccess
+                runCatching { context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(CellFiles.TEMPLATE.toByteArray()) } ?: error("no file") }.isSuccess
             }
             if (saved) Toast.makeText(context, R.string.files_template_saved, Toast.LENGTH_SHORT).show()
         }

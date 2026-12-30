@@ -135,7 +135,7 @@ internal fun ColumnScope.EfsFiles(modem: ModemMonitor, visible: Boolean, editor:
         scope.launch {
             val title = context.getString(R.string.efs_save_zip)
             try {
-                val saved = context.contentResolver.openOutputStream(uri)?.use { out -> modem.efsZip(folder, out) { zipping = it } } ?: throw java.io.IOException("the file could not be opened")
+                val saved = context.contentResolver.openOutputStream(uri, "wt")?.use { out -> modem.efsZip(folder, out) { zipping = it } } ?: throw java.io.IOException("the file could not be opened")
                 editor.say(EfsReport(
                     context.getString(R.string.efs_done_zip, folder, saved.files),
                     note = saved.unread.takeIf { it.isNotEmpty() }?.let { context.getString(R.string.efs_zip_unread, it.size) },
@@ -358,7 +358,7 @@ private fun ColumnScope.EfsFileView(
         if (uri == null || bytes == null) return@rememberLauncherForActivityResult
         scope.launch {
             val title = context.getString(R.string.efs_done_saved, path.substringAfterLast('/'))
-            val failure = withContext(Dispatchers.IO) { runCatching { context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) } ?: throw java.io.IOException("the file could not be opened") }.exceptionOrNull() }
+            val failure = withContext(Dispatchers.IO) { runCatching { context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) } ?: throw java.io.IOException("the file could not be opened") }.exceptionOrNull() }
             editor.say(EfsReport(title, error = failure?.let { it.message ?: it.javaClass.simpleName }))
         }
     }

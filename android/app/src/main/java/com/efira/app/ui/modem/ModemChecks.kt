@@ -247,7 +247,7 @@ internal fun DebugArchiveButton(
         scope.launch {
             val failure = withContext(Dispatchers.IO) {
                 runCatching {
-                    val out = context.contentResolver.openOutputStream(uri, "w") ?: throw IOException("the place cannot be written")
+                    val out = context.contentResolver.openOutputStream(uri, "wt") ?: throw IOException("the place cannot be written")
                     out.use { stream -> archive.file.inputStream().use { it.copyTo(stream) } }
                 }.exceptionOrNull()
             }
