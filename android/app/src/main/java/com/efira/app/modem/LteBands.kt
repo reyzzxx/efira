@@ -1,19 +1,19 @@
 package com.efira.app.modem
 
+import com.efira.app.modem.qc.DiagCarrier
 import com.efira.app.modem.qc.lteBandForEarfcn
 import java.util.IdentityHashMap
 import kotlin.math.roundToInt
 
 /**
- * Fills in the band, width, transmit antennas, transmission mode and uplink of LTE carriers that have a cell but lack them,
+ * Fills in the band, width, transmit antennas and uplink of LTE carriers that have a cell but lack them,
  * and fills the same RRC width on any serving or aggregated LTE cell whose own width is still missing, and with a width the RSSI
  * ([rssiOf]) of one whose source gave none. Qualcomm
  * reports a carrier's band and width only in its CA list (B184), which can omit a carrier (seen on X52 and X55; on an
  * X85 the PCell in about half the rounds) or leave a configured SCell without a width until activated. The band follows
  * from the EARFCN (36.101); the width is the one RRC gave when adding the cell ([NrFrame.lteWidths] of [frame]), else
  * the SIM's own cell's (QMI; RRC gives a PCell its width only in the MIB). Transmit antennas are the ports RRC gave the
- * cell ([NrFrame.lteTxPorts]): a Dimensity reads them from the PBCH of its PCell only. An SCell's transmission mode is
- * the one RRC set ([NrFrame.lteModes]).
+ * cell ([NrFrame.lteTxPorts]): a Dimensity reads them from the PBCH of its PCell only.
  *
  * An SCell's uplink ([com.efira.app.modem.qc.DiagCarrier.ulConfigured]) is the one RRC gave it ([NrFrame.lteUplinks]),
  * else none on a downlink-only band. Qualcomm says nothing of it, and an SCell counted as sending in one window
@@ -24,11 +24,10 @@ fun ResolvedSim.withLteBands(frame: NrFrame?): ResolvedSim {
     val diag = sim.diag
     // Fast path: called for every reading, and most have nothing to fill in.
     val ports = frame?.lteTxPorts.orEmpty()
-    val modes = frame?.lteModes.orEmpty()
     val widths = frame?.lteWidths.orEmpty()
     val needsDiag = diag != null && diag.carriers.any {
         it.earfcn != null && (it.band == null || it.bandwidthMhz == null ||
-            it.slot > 0 && (it.ulConfigured == null || it.transmissionMode == null && modes.isNotEmpty()) ||
+            it.slot > 0 && it.ulConfigured == null ||
             it.txAntennas == null && ports.isNotEmpty())
     }
     val needsCells = sim.cells.any {
@@ -46,9 +45,8 @@ fun ResolvedSim.withLteBands(frame: NrFrame?): ResolvedSim {
         val uplink = if (c.slot == 0) c.ulConfigured
             else c.ulConfigured ?: c.pci?.let { uplinks[LteCellId(earfcn, it)] } ?: false.takeIf { band in DOWNLINK_ONLY }
         val tx = c.txAntennas ?: c.pci?.let { ports[LteCellId(earfcn, it)] }
-        val mode = c.transmissionMode ?: c.pci?.takeIf { c.slot > 0 }?.let { modes[LteCellId(earfcn, it)] }
-        if (band == c.band && width == c.bandwidthMhz && uplink == c.ulConfigured && tx == c.txAntennas && mode == c.transmissionMode) c
-            else c.copy(band = band, bandwidthMhz = width, ulConfigured = uplink, txAntennas = tx, transmissionMode = mode)
+        if (band == c.band && width == c.bandwidthMhz && uplink == c.ulConfigured && tx == c.txAntennas) c
+            else c.copy(band = band, bandwidthMhz = width, ulConfigured = uplink, txAntennas = tx)
     } else null
     val renamed = IdentityHashMap<RadioCell, RadioCell>()
     if (needsCells) for (cell in sim.cells) {
@@ -75,6 +73,20 @@ fun ResolvedSim.withLteBands(frame: NrFrame?): ResolvedSim {
 
 /** LTE bands without an uplink (36.101 Table 5.5-1: supplemental downlink, LTE-U). */
 private val DOWNLINK_ONLY = setOf(29, 32, 67, 69, 75, 76, 252, 255)
+
+/**
+ * The transmission mode RRC last set each LTE SCell ([NrFrame.lteModes] of [frame]), where this reading does not name it.
+ * Before [withHeld]: one the modem named earlier may be from before RRC changed it (mode 4, then 9 in a message of its own).
+ */
+fun ResolvedSim.withLteModes(frame: NrFrame?): ResolvedSim {
+    val modes = frame?.lteModes?.takeIf { it.isNotEmpty() } ?: return this
+    val diag = sim.diag ?: return this
+    fun modeOf(c: DiagCarrier): Int? =
+        if (c.slot == 0 || c.transmissionMode != null || c.earfcn == null || c.pci == null) null else modes[LteCellId(c.earfcn, c.pci)]
+    if (diag.carriers.none { modeOf(it) != null }) return this
+    val carriers = diag.carriers.map { c -> modeOf(c)?.let { c.copy(transmissionMode = it) } ?: c }
+    return ResolvedSim(sim.copy(diag = diag.copy(carriers = carriers)), operator, primary, secondary, neighbours)
+}
 
 /** Whether this is the serving or aggregated LTE cell on [earfcn] with [pci]. */
 private fun RadioCell.isCell(earfcn: Long, pci: Int): Boolean =

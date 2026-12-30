@@ -113,7 +113,7 @@ data class NrFrame(
     /**
      * Each SCell's downlink transmission mode (1-10) as RRC last set it (radioResourceConfigDedicatedSCell antennaInfo),
      * by channel and PCI: Shannon names its PCell's only, Qualcomm an SCell's only while it has data. Kept like
-     * [lteWidths], but an SCell added without a mode loses the old one ([withLteBands]).
+     * [lteWidths], but an SCell added without a mode loses the old one ([withLteModes]).
      */
     val lteModes: Map<LteCellId, Int> = emptyMap(),
     /** The cell under each SCell index: a later change names the index alone (mode 4, then 9 in a message of its own). */

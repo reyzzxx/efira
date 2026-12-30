@@ -108,7 +108,8 @@ internal fun rxDifference(carrier: DiagCarrier): Double? {
 internal fun rssiOf(carrier: DiagCarrier, rsrp: Double? = carrier.rsrp, rsrq: Double? = carrier.rsrq): Double? = rssiOf(rsrp, rsrq, carrier.bandwidthMhz)
 
 internal fun rssiOf(rsrp: Double?, rsrq: Double?, bandwidthMhz: Double?): Double? {
-    val blocks = (bandwidthMhz ?: return null) * 5
+    // Five RBs to the MHz, but six in 1.4 MHz (36.101).
+    val blocks = if (bandwidthMhz == 1.4) 6.0 else (bandwidthMhz ?: return null) * 5
     if (rsrp == null || rsrq == null || blocks <= 0) return null
     return rsrp - rsrq + 10 * log10(blocks)
 }
