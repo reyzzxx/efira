@@ -56,7 +56,7 @@
 #include "efira_socket.h"
 
 /* The app checks the version and replaces a helper of another build with its own. */
-#define HELPER_VERSION "efira-151"
+#define HELPER_VERSION "efira-152"
 /* The socket name; "-name <abstract name>" overrides it, so two helper builds can run on one phone. */
 static const char *socket_name = "efira_diag";
 #define WATCHDOG_MS 15000             /* the app asks about once a second; after this much silence the helper exits */

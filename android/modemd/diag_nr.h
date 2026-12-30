@@ -129,7 +129,7 @@ static void b884(const uint8_t *p, int n) {
     memset(sent, 0, sizeof sent);
     int prach = 0, have_prach = 0;
     struct rest log = { p, n };
-    take(&log, L[B884_FIRST]);
+    if (!take(&log, L[B884_FIRST])) return;
     for (int records = (int)f_get(p, L[B884_RECORDS]); records > 0; records--)
         for (int carriers = take_count(&log, L[B884_HEAD], L[B884_CARRIERS]); carriers > 0; carriers--)
             for (int blocks = take_count(&log, L[B884_CARRIER_HEAD], L[B884_BLOCKS]); blocks > 0; blocks--) {

@@ -350,6 +350,11 @@ static void test_version_boundaries(void) {
     put_bits(power + 24, 20, 12, 250);
     feed_log(0xB884, 1, power, sizeof power);
     check(tx->n == 2 && tx->sum == 18, "B884 5.1 clipped at MTPL");
+    /* 3.0 counts its records in its 16th byte: of a log cut short before it, nothing past the end is read (a sanitizer
+     * tells). */
+    uint8_t cut[10] = { 0, 0, 3, 0 };
+    feed_log(0xB884, 1, cut, sizeof cut);
+    check(tx->n == 2, "B884 3.0 cut short");
 
     for (int v = 1; v <= 7; v++) {
         reset_state();

@@ -204,25 +204,39 @@ class QmiRound(private val frames: Map<String, QmiReply>, private val signalled:
     }
 
     private fun nrAlone(out: MutableList<RadioCell>) {
-        val serving = loc?.nr
-        val channel = sys?.nrArfcn ?: channels?.nrServing?.firstOrNull() ?: loc?.nrArfcn
+        // The replies come one after the other: around a cell change (or with the other SIM's cell, [loc]) the location may
+        // be another cell's than the system info's. One reply's identity and levels don't go with the other's channel.
+        val located = loc?.nr
+        val apart = located != null && (differ(sys?.nrPci, located.pci) ||
+            (sys?.camp(Rat.NR)?.network == located.network && differ(sys?.nrCellId, located.cellId)))
+        // The system info's cell stands then. Not in limited service: there it may be behind (seen on LTE, where the last
+        // SIB1 tells; there is none of NR here), and the location's cell stays, without a word of the system info.
+        val system = sys.takeUnless { apart && limited }
+        val serving = located.takeUnless { apart && !limited }
+        // Where the system info names no channel, the location's, being the same cell's; the list may be another cell's.
+        val channel = if (system == null) loc?.nrArfcn
+            else system.nrArfcn ?: loc?.nrArfcn?.takeIf { serving != null } ?: channels?.nrServing?.firstOrNull()?.takeUnless { apart }
         // As on LTE; here each network may have its own TAC and cell identity on the cell (38.331, PLMN-IdentityInfo).
-        val named = sys?.camp(Rat.NR)?.network
-        val own = named?.takeIf { serving?.network != null && it != serving.network && sys?.nrPci == serving.pci }
-        val plmn = own ?: serving?.network ?: named ?: sys?.network
+        val named = system?.camp(Rat.NR)?.network
+        val own = named?.takeIf { serving?.network != null && it != serving.network && system?.nrPci == serving.pci }
+        val plmn = own ?: serving?.network ?: named ?: system?.network
         out += RadioCell(
             rat = Rat.NR, role = CellRole.PRIMARY, mcc = plmn?.mcc, mnc = plmn?.mnc,
-            tac = sys?.nrTac?.takeIf { own != null } ?: serving?.tac ?: sys?.nrTac,
-            cellId = sys?.nrCellId?.takeIf { own != null } ?: serving?.cellId ?: sys?.nrCellId, pci = serving?.pci ?: sys?.nrPci, arfcn = channel?.toInt(),
-            band = channel?.let { soleNrBand(it) },
+            tac = system?.nrTac?.takeIf { own != null } ?: serving?.tac ?: system?.nrTac,
+            cellId = system?.nrCellId?.takeIf { own != null } ?: serving?.cellId ?: system?.nrCellId, pci = serving?.pci ?: system?.nrPci,
+            arfcn = channel?.toInt(), band = channel?.let { soleNrBand(it) },
             rsrp = serving?.rsrp ?: sig?.nrRsrp?.toDouble(), rsrq = serving?.rsrq ?: sig?.nrRsrq?.toDouble(), sinr = serving?.snr ?: sig?.nrSnr,
         )
-        // Further serving channels are NR CA; QMI gives only their frequencies.
-        for (other in channels?.nrServing.orEmpty().drop(1)) {
-            if (other == channel) continue
+        // Further serving channels are NR CA; QMI gives only their frequencies. The primary cell's need not be the first;
+        // where the list lacks it, it is the first one under another number. Around a cell change such a list is another cell's.
+        val listed = channels?.nrServing.orEmpty()
+        for (other in if (channel in listed) listed.filter { it != channel } else if (apart) emptyList() else listed.drop(1)) {
             out += RadioCell(rat = Rat.NR, role = CellRole.SECONDARY, arfcn = other.toInt(), band = soleNrBand(other))
         }
     }
+
+    /** Both known, and not the same. */
+    private fun <T> differ(a: T?, b: T?): Boolean = a != null && b != null && a != b
 
     private fun wcdma(out: MutableList<RadioCell>) {
         val serving = loc?.wcdma ?: return

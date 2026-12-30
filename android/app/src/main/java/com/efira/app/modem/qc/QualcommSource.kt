@@ -23,7 +23,7 @@ import org.json.JSONObject
 import java.io.IOException
 
 /** modemd/efira-diagd.c HELPER_VERSION, bumped on every change; a running helper with another is replaced. */
-internal const val DIAG_HELPER_VERSION = "efira-151"
+internal const val DIAG_HELPER_VERSION = "efira-152"
 
 /**
  * Reads a Qualcomm modem with root. Each second, one round of QMI requests per SIM goes through the QMI helper

@@ -414,8 +414,9 @@ class QmiRoundTest {
     )
 
     /** That cell's location: network as three bytes ([plmn]) and TAC as three ([tac]). */
-    private fun nrLocation(plmn: IntArray, tac: IntArray) = frame(
+    private fun nrLocation(plmn: IntArray, tac: IntArray, channel: Int? = null) = frame(
         QmiReads.LOC,
+        *listOfNotNull(channel?.let { tlv(0x2E, *le32(it)) }).toTypedArray(),
         tlv(0x2F, *plmn, *tac, *le32(76_480_734), 0, 0, 0, 0, *le16(598), *le16(-109 and 0xFFFF), *le16(-1010 and 0xFFFF), *le16(112)),
     )
 
@@ -435,6 +436,60 @@ class QmiRoundTest {
         val bare = QmiRound(mapOf(QmiReads.SYS to nrSystem(null), QmiReads.LOC to nrLocation(intArrayOf(0, 0, 0), intArrayOf(0, 0, 0x57)))).cells().single()
         assertEquals("262", bare.mcc)
         assertNull(bare.tac)
+    }
+
+    private val vodafoneTac = intArrayOf(0x00, 0xAD, 0x57)
+
+    /** The channel list may have the primary cell's channel at any place: the others are NR CA. */
+    @Test
+    fun theOtherNrChannelsAreCarriersInAnyOrder() {
+        fun carriers(vararg listed: Int): List<Int?> {
+            val answer = frame(QmiReads.ARFCN, tlv(0x1C, listed.size, *listed.flatMap { le32(it).toList() }.toIntArray()))
+            val cells = QmiRound(mapOf(QmiReads.SYS to nrSystem(44375), QmiReads.LOC to nrLocation(intArrayOf(0x62, 0xF2, 0x20), vodafoneTac), QmiReads.ARFCN to answer)).cells()
+            assertEquals(372_750, cells.single { it.role == CellRole.PRIMARY }.arfcn)
+            return cells.filter { it.role == CellRole.SECONDARY }.map { it.arfcn }
+        }
+        assertEquals(listOf(641_760, 154_570), carriers(372_750, 641_760, 154_570))
+        assertEquals(listOf(641_760, 154_570), carriers(641_760, 372_750, 154_570))
+        assertEquals(emptyList<Int>(), carriers(372_750))
+        // Another cell's list, from before a change: no carrier of this one.
+        assertEquals(emptyList<Int>(), carriers(641_760))
+    }
+
+    /** The cell changed between two replies: the location still has the old one. */
+    @Test
+    fun anNrCellIsOneReplysNotAMixOfTwo() {
+        fun system(pci: Int, id: Int, channel: Int?, service: Int = IN_SERVICE) = frame(
+            QmiReads.SYS, tlv(0x4A, service, service),
+            tlv(0x4B, 1, 3, 1, 3, 1, 0, 1, 0, 0, 0, 0, 0, *le32(0), 0, 0, 0, 1, '2'.code, '6'.code, '2'.code, '0'.code, '2'.code, 0xFF),
+            tlv(0x54, *le16(pci)), tlv(0x5E, *le32(id), 0, 0, 0, 0), *listOfNotNull(channel?.let { tlv(0x60, *le32(it)) }).toTypedArray(),
+        )
+        val old = nrLocation(intArrayOf(0x62, 0xF2, 0x20), vodafoneTac)
+        val levels = frame(QmiReads.SIG, tlv(0x17, *le16(-92), *le16(165)), tlv(0x18, *le16(-11)))
+        // Another PCI; the same PCI on another cell of the network.
+        for (pci in listOf(77, 598)) {
+            val cell = QmiRound(mapOf(QmiReads.SYS to system(pci, 76_484_000, 641_760), QmiReads.LOC to old, QmiReads.SIG to levels)).cells().single()
+            assertEquals(listOf(641_760, pci, 76_484_000L, -92.0), listOf(cell.arfcn, cell.pci, cell.cellId, cell.rsrp))
+        }
+        // The system info names the new cell without a channel yet: the list's is the old one's, and so are its carriers.
+        fun listed(vararg channels: Int) = frame(QmiReads.ARFCN, tlv(0x1C, channels.size, *channels.flatMap { le32(it).toList() }.toIntArray()))
+        val bare = QmiRound(mapOf(QmiReads.SYS to system(77, 76_484_000, null), QmiReads.LOC to old, QmiReads.ARFCN to listed(372_750, 154_570))).cells().single()
+        assertNull(bare.arfcn)
+        assertEquals("77 76484000", "${bare.pci} ${bare.cellId}")
+        // In limited service it is the system info that may be behind: the location's cell then, with its own channel or none.
+        val vodafone = intArrayOf(0x62, 0xF2, 0x20)
+        for ((channel, moved) in listOf(372_750 to nrLocation(vodafone, vodafoneTac, 372_750), null to old)) {
+            val round = QmiRound(mapOf(QmiReads.SYS to system(77, 76_484_000, 641_760, LIMITED), QmiReads.LOC to moved, QmiReads.SIG to levels))
+            assertTrue(round.limited)
+            val cell = round.cells().single()
+            assertEquals(listOf(channel, 598, 76_480_734L, 44_375, -101.0), listOf(cell.arfcn, cell.pci, cell.cellId, cell.tac, cell.rsrp))
+        }
+        // Of one cell, the location's channel stands in for the system info's, wherever the list has it.
+        val pair = QmiRound(mapOf(QmiReads.SYS to system(598, 76_480_734, null), QmiReads.LOC to nrLocation(vodafone, vodafoneTac, 372_750), QmiReads.ARFCN to listed(641_760, 372_750))).cells()
+        assertEquals(listOf(CellRole.PRIMARY to 372_750, CellRole.SECONDARY to 641_760), pair.map { it.role to it.arfcn })
+        // The same cell: the location's levels, a tenth of a dB.
+        val same = QmiRound(mapOf(QmiReads.SYS to nrSystem(44375), QmiReads.LOC to old, QmiReads.SIG to levels)).cells().single()
+        assertEquals(listOf(372_750, 598, 76_480_734L, -101.0), listOf(same.arfcn, same.pci, same.cellId, same.rsrp))
     }
 
     @Test
