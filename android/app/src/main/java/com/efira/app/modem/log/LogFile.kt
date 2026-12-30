@@ -249,10 +249,14 @@ object LogFormat {
         try {
             RandomAccessFile(file, "r").use { input ->
                 aside.outputStream().use { out ->
-                    val head = ByteArray((tail.offset - OPEN_HEADER).toInt())
-                    input.seek(0)
-                    input.readFully(head)
-                    out.write(head)
+                    // All before the open end as it is: up to hundreds of MB, so never held in memory.
+                    val until = tail.offset - OPEN_HEADER
+                    var at = 0L
+                    while (at < until) {
+                        val copied = input.channel.transferTo(at, until - at, out.channel)
+                        if (copied <= 0) throw EOFException()
+                        at += copied
+                    }
                     out.write(chunkHeader(packed))
                     out.write(packed.packed)
                     out.fd.sync()
@@ -538,9 +542,12 @@ internal class SealedChunk(val raw: ByteArray, val records: Int, val firstAt: Lo
 
 /**
  * Writes a log file: its header, then records into the open end as they come ([append]), each full chunk packed in
- * place of the open end ([seal]). Single-threaded (the session's writing thread).
+ * place of the open end ([seal]). Single-threaded (the session's writing thread). [reach] opens the file; the
+ * overload without it is for the viewer's Java test.
  */
-internal class LogWriter(val file: File, meta: LogMeta) : AutoCloseable {
+internal class LogWriter @JvmOverloads constructor(
+    val file: File, meta: LogMeta, reach: (File) -> RandomAccessFile = { RandomAccessFile(it, "rw") },
+) : AutoCloseable {
     private val out: RandomAccessFile
 
     /** Offset of the open end's mark. */
@@ -548,7 +555,7 @@ internal class LogWriter(val file: File, meta: LogMeta) : AutoCloseable {
 
     init {
         file.parentFile?.mkdirs()
-        out = RandomAccessFile(file, "rw")
+        out = reach(file)
         out.setLength(0)
         out.write(LogFormat.header(meta))
         openStart = out.filePointer
@@ -562,12 +569,8 @@ internal class LogWriter(val file: File, meta: LogMeta) : AutoCloseable {
 
     /** Replaces the open end with [chunk] and starts a new one. Returns where the packed bytes start. */
     fun seal(chunk: PackedChunk): Long {
-        out.setLength(openStart)
-        out.seek(openStart)
         val offset = openStart + LogFormat.CHUNK_HEADER
-        out.write(LogFormat.chunkHeader(chunk) + chunk.packed)
-        openStart = out.filePointer
-        out.write(LogFormat.openHeader())
+        replaceOpenEnd(chunk)
         runCatching { out.fd.sync() }
         return offset
     }
@@ -576,13 +579,34 @@ internal class LogWriter(val file: File, meta: LogMeta) : AutoCloseable {
      * Inserts a chunk of another kind (raw DIAG) before the open end, then rewrites the open end after it ([open]: the
      * records of the chunk being filled, from [ChunkBuilder.openBytes]).
      */
-    fun insert(chunk: PackedChunk, open: ByteArray) {
-        out.setLength(openStart)
+    fun insert(chunk: PackedChunk, open: ByteArray) = replaceOpenEnd(chunk, open)
+
+    /**
+     * Writes [chunk] and a new open end with [open] over the present one. If they don't fit (the disk is full), the
+     * present one is put back into the place it still has: the log keeps every record it had.
+     */
+    private fun replaceOpenEnd(chunk: PackedChunk, open: ByteArray = ByteArray(0)) {
+        val made = LogFormat.chunkHeader(chunk) + chunk.packed + LogFormat.openHeader() + open
+        val end = out.length()
+        val before = ByteArray((end - openStart).toInt())
         out.seek(openStart)
-        out.write(LogFormat.chunkHeader(chunk) + chunk.packed)
-        openStart = out.filePointer
-        out.write(LogFormat.openHeader())
-        out.write(open)
+        out.readFully(before)
+        // Where the present one is longer, zeros go over the rest of it (they are read as no record) and are cut off
+        // last: cut off first, the records would be in the file neither way for a moment.
+        val written = if (made.size < before.size) made.copyOf(before.size) else made
+        try {
+            out.seek(openStart)
+            out.write(written)
+            if (made.size < written.size) out.setLength(openStart + made.size)
+        } catch (failure: IOException) {
+            runCatching {
+                out.seek(openStart)
+                out.write(before)
+                out.setLength(end)
+            }.onFailure(failure::addSuppressed)
+            throw failure
+        }
+        openStart += made.size - open.size - LogFormat.OPEN_HEADER
     }
 
     fun sync() {
