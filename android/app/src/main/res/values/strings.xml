@@ -582,6 +582,17 @@
     <string name="fact_rate_kbps">%s kbps</string>
     <string name="modem_signalling_clear">Clear</string>
     <string name="modem_events_empty">No events yet.</string>
+    <string name="modem_handovers">Handovers</string>
+    <string name="modem_handovers_ok">Successful</string>
+    <string name="modem_handovers_failed">Failed</string>
+    <string name="modem_handovers_unknown">Unknown</string>
+    <string name="modem_handovers_pingpong">Ping-pong</string>
+    <string name="modem_handovers_within">Ping-pong: back within</string>
+    <string name="modem_handovers_seconds">%1$d s</string>
+    <string name="modem_handovers_none">None in this log.</string>
+    <string name="modem_handovers_open">Not in the share, as the log does not tell how they ended: %1$d</string>
+    <string name="modem_handovers_same">Not counted, as the phone stayed on its cell: %1$d</string>
+    <string name="modem_handovers_untold">Not counted, as their command is not in the log: %1$d successful, %2$d failed</string>
     <string name="modem_copy">Copy</string>
     <string name="modem_copied">Copied</string>
     <string name="modem_copied_name">%1$s copied</string>

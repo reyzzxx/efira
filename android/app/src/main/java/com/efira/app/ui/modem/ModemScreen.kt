@@ -1149,7 +1149,7 @@ private fun ModemPage(
                                                 when (page) {
                                                     // These two lists scroll themselves.
                                                     ModemPage.SIGNALLING -> SignallingPage(view?.messages?.get(slot).orEmpty(), services.modem.decoder::decode, moment, services.settings.modemMessageZoom, services.settings.modemMessageBytes, services.settings.modemSignallingHidden, services.settings.modemSignallingTemplates, listPadding, newestLast, custom.signallingHints, custom.signallingHeaders, follow = custom.signallingFollow && holding, firstPane = custom.messagePane, logs = services.modem.logs, originOf = { message -> (cursor?.session ?: liveSession)?.let { capabilityOrigin(it, slot, message.at) } }, wholeList = { (cursor?.session ?: liveSession)?.messagesUpTo(slot) }, containersOf = services.modem.decoder::capabilityContainers, arrow = arrow, stations = rememberMessageStations(services, cursor?.session ?: liveSession, slot))
-                                                    ModemPage.EVENTS -> EventsPage(view?.events?.get(slot).orEmpty(), moment, listPadding, newestLast, arrow)
+                                                    ModemPage.EVENTS -> EventsPage(view?.events?.get(slot).orEmpty(), moment, listPadding, newestLast, arrow, cursor?.session ?: liveSession, slot)
                                                     else -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState().also { scroll ->
                                                         // A page left for another starts at its top when swiped back to; the
                                                         // jump is made once the swipe has settled elsewhere, out of sight.

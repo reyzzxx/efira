@@ -4,6 +4,7 @@ import com.efira.app.modem.AHEAD_MS
 import com.efira.app.modem.CHART_KEEP_MS
 import com.efira.app.modem.HISTORY_MOST
 import com.efira.app.modem.HISTORY_MS
+import com.efira.app.modem.Handovers
 import com.efira.app.modem.LatLon
 import com.efira.app.modem.ModemEvent
 import com.efira.app.modem.ModemJournal
@@ -232,6 +233,9 @@ class ModemSession private constructor(
 
     /** Events of all SIMs for the timeline marks; app events, stored under each SIM, appear once. */
     fun allEvents(): List<ModemEvent> = events.flatMap { it.all() }.distinct().sortedBy { it.at }.let(::withoutUnmarked)
+
+    /** The handovers of the SIM in [slot] in all of the log. */
+    fun handovers(slot: Int): Handovers? = slot(slot)?.let { Handovers.of(events[it].all(), served[it].all()) }
 
     /** Marked moments, in time order ([mark]; car mode's marks too). */
     fun marks(): List<Long> = markTimes

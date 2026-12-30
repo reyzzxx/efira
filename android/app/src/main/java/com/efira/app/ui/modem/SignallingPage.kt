@@ -114,6 +114,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.efira.app.R
 import com.efira.app.modem.FileMatch
+import com.efira.app.modem.Handovers
 import com.efira.app.modem.ModemEvent
 import com.efira.app.modem.asn1.FactKind
 import com.efira.app.modem.asn1.AsnNode
@@ -1445,6 +1446,9 @@ internal fun EventsPage(
     newestLast: Boolean = false,
     /** As in SignallingPage. */
     arrow: (ListAt, Boolean) -> Unit = { _, _ -> },
+    /** The log they are of and its SIM's slot, for the handovers in all of it. */
+    log: ModemSession? = null,
+    slot: Int = 0,
 ) {
     val colors = appColors
     var marked by remember { mutableStateOf<ModemEvent?>(null) }
@@ -1511,7 +1515,12 @@ internal fun EventsPage(
         rememberListAtNewest((if (events.isEmpty()) 1 else 0) + events.size + runs.size - 2)
     } else rememberListAtTop()
     ShareList(at, arrow)
-    PinnedHeadList(at.list, padding, { PageHeading("Events") }, rows, Modifier.listScrollbar(at.list))
+    val told = remember(events) { events.count { it.title in Handovers.TITLES } }
+    val head: @Composable () -> Unit = {
+        PageHeading("Events")
+        if (log != null) HandoverLine(log, slot, told, onMoment)
+    }
+    PinnedHeadList(at.list, padding, head, rows, Modifier.listScrollbar(at.list))
 }
 
 /** Where each run of events within one clock second starts in [events], then events.size. */
