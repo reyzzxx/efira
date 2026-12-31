@@ -17,8 +17,8 @@ class DiagEvent(override val number: Long, override val at: Long, override val s
  * modem's list: those behind the app's events LTE_Cell_Selection, _Reselection, _Redirection,
  * LTE_Cell_Reselection_Attempt, LTE_Reselection_Failure, RAT_Change, WCDMA_Cell_Reselection, HS_ServCell_Handoff,
  * EVS_Codec_Detected and LTE_ESM_Timer_Expiry. Two more give the LTE radio link failure cause, which replaces the
- * reestablishment request's "other failure" in LTE_Radio_Link_Failure. The helper's one other id (2141, IMS codec
- * initialization) feeds only its own codec state.
+ * reestablishment request's "other failure" in LTE_Radio_Link_Failure; for a loss without a request, that event comes
+ * from them alone. The helper's one other id (2141, IMS codec initialization) feeds only its own codec state.
  */
 object DiagEvents {
     /** The helper's code for an event report in the ring: event number (16 bits), then payload. */

@@ -53,6 +53,8 @@ class EventCatalogueTest {
         const val SCG_RELEASE = "2000a4a0821800"
         const val SCELLS = "2000a50801217d40"
         const val SCG_FAILURE = "a04080"
+        /** Its type: synchReconfigFailureSCG. */
+        const val SCG_NOT_REACHED = "a04180"
         const val RELEASE_TO_NR = "28230208269b8100"
         const val RELEASE_TO_LTE = "282200a280"
         const val RELEASE_TO_UMTS = "282254ae00"
@@ -64,6 +66,21 @@ class EventCatalogueTest {
         const val NR_COMPLETE = "0a00"
         const val NR_REPORT = "00400005f451e029629180"
         const val NR_TO_LTE = "400038882082681452891a000014000000"
+        const val LTE_HANDOVER = "2208209a0514a246800005000000"
+        /** The same without a frequency: to PCI 77 on the one the phone is on. */
+        const val LTE_HANDOVER_HERE = "2208009b448d00000a000000"
+        /** A handover from LTE to NR; the LTE connection's release; the message that completes a new one. */
+        const val LTE_TO_NR = "1a0081803801208109004951cb1234a0"
+        const val LTE_RELEASE = "2a02"
+        const val LTE_SET_UP = "2200040e90"
+        /** Reestablishment requests by cause: a handover that failed, another failure. */
+        const val LTE_HANDOVER_FAILED = "0246833abcd4"
+        /** … naming PCI 77 as the cell left, not 51. */
+        const val LTE_HANDOVER_FROM_77_FAILED = "024684dabcd4"
+        const val LTE_LOST = "0246833abcd8"
+        const val LTE_LOST_77 = "024684dabcd8"
+        const val NR_HANDOVER_FAILED = "424689655e6a"
+        const val NR_LOST = "424689655e6c"
         const val NR_RELEASE_TO_LTE = "108100a280"
 
         fun invite(id: String) = "INVITE tel:+4915112345678 SIP/2.0\r\nCall-ID: $id\r\nCSeq: 1 INVITE\r\n\r\n"
@@ -85,6 +102,14 @@ class EventCatalogueTest {
         assertEquals("randomAccessProblem", failed.last().detail)
         // The failure released the SCG: setting it up again is an addition.
         assertEquals(listOf("NR_SCG_Addition_Attempt", "NR_SCG_Addition_Success"), titles(lte("DL-DCCH", SCG_ADD), lte("UL-DCCH", RECONFIGURED)))
+        // Its cell not reached after the phone confirmed it: that change failed, once. Lost for another reason, none did.
+        val missed = events(lte("UL-DCCH", SCG_NOT_REACHED))
+        assertEquals(listOf("NR_SCG_Addition_Failure", "NR_Radio_Link_Failure"), missed.map { it.title })
+        assertEquals(added.detail, missed.first().detail)
+        assertEquals(listOf("NR_Radio_Link_Failure"), titles(lte("UL-DCCH", SCG_NOT_REACHED)))
+        titles(lte("DL-DCCH", SCG_ADD), lte("UL-DCCH", RECONFIGURED))
+        assertEquals(listOf("NR_Radio_Link_Failure"), titles(lte("UL-DCCH", SCG_FAILURE)))
+        titles(lte("DL-DCCH", SCG_ADD), lte("UL-DCCH", RECONFIGURED))
         assertEquals(listOf("NR_SCG_Removal_Attempt", "NR_SCG_Removal_Success"), titles(lte("DL-DCCH", SCG_RELEASE), lte("UL-DCCH", RECONFIGURED)))
         assertEquals(listOf("NR_SCG_Addition_Attempt"), titles(lte("DL-DCCH", SCG_ADD)))
     }
@@ -140,6 +165,78 @@ class EventCatalogueTest {
         assertEquals("EARFCN:1300", released.last().detail)
         assertEquals(listOf("TAU_Complete", "IRAT_NR_to_LTE_Redirect_Success"), titles(emm(false, 0x07, 0x49)))
         assertEquals(listOf("NR_Deregistration"), titles(mm5g(true, 0x7E, 0x00, 0x45, 0x01)))
+    }
+
+    /** The phone confirms a handover before it has got into the new cell: one that fails then has both events. */
+    @Test
+    fun aHandoverThatFailsAfterItIsConfirmed() {
+        fun lost(hex: String, at: Long) = L3.lteRrcMessage(++number, at, 1, "UL-CCCH", bytes(hex), 51, 1500)
+        assertEquals(listOf("LTE_Handover_Attempt", "LTE_Handover_Complete"), titles(lte("DL-DCCH", LTE_HANDOVER), lte("UL-DCCH", RECONFIGURED)))
+        val failed = events(lost(LTE_HANDOVER_FAILED, 5_600))
+        assertEquals(listOf("LTE_Handover_Failure", "LTE_Radio_Link_Failure"), failed.map { it.title })
+        assertEquals("EARFCN:1500, PCI: 51", failed.first().detail)
+        // Told once, and not of a handover long over.
+        assertEquals(listOf("LTE_Radio_Link_Failure"), titles(lost(LTE_HANDOVER_FAILED, 5_700)))
+        titles(lte("DL-DCCH", LTE_HANDOVER), lte("UL-DCCH", RECONFIGURED))
+        assertEquals(listOf("LTE_Radio_Link_Failure"), titles(lost(LTE_HANDOVER_FAILED, 15_100)))
+
+        titles(nr("DL-DCCH", NR_HANDOVER), nr("UL-DCCH", NR_COMPLETE))
+        assertEquals(listOf("NR_Handover_Failure", "NR_Radio_Link_Failure"), titles(nr("UL-CCCH", NR_HANDOVER_FAILED)))
+        // A link lost for another reason right after a handover that worked.
+        titles(nr("DL-DCCH", NR_HANDOVER), nr("UL-DCCH", NR_COMPLETE))
+        assertEquals(listOf("NR_Radio_Link_Failure"), titles(nr("UL-CCCH", NR_LOST)))
+        titles(nr("DL-DCCH", NR_TO_LTE), lte("UL-DCCH", RECONFIGURED, earfcn = 1300, pci = 77))
+        assertEquals(listOf("IRAT_NR_to_LTE_HO_Failure", "NR_Radio_Link_Failure"), titles(nr("UL-CCCH", NR_HANDOVER_FAILED)))
+    }
+
+    /** A handover that was done does not fail with what comes after it, though the phone gives the same cause. */
+    @Test
+    fun aLaterFailureIsNotTheHandoversBefore() {
+        fun lost(hex: String) = titles(L3.lteRrcMessage(++number, 8_100, 1, "UL-CCCH", bytes(hex), 51, 1500))
+        val lteDone = arrayOf(lte("DL-DCCH", LTE_HANDOVER), lte("UL-DCCH", RECONFIGURED))
+        val nrDone = arrayOf(nr("DL-DCCH", NR_HANDOVER), nr("UL-DCCH", NR_COMPLETE))
+        // Sent on to another technology, which failed.
+        titles(*lteDone, lte("DL-DCCH", LTE_TO_NR))
+        assertEquals(listOf("LTE_Radio_Link_Failure"), lost(LTE_HANDOVER_FAILED))
+        // Another connection.
+        for (next in listOf(lte("DL-DCCH", LTE_RELEASE), lte("UL-DCCH", LTE_SET_UP))) {
+            titles(*lteDone, next)
+            assertEquals(listOf("LTE_Radio_Link_Failure"), lost(LTE_HANDOVER_FAILED))
+        }
+        titles(*nrDone, nr("DL-DCCH", NR_RELEASE_TO_LTE))
+        assertEquals(listOf("NR_Radio_Link_Failure"), titles(nr("UL-CCCH", NR_HANDOVER_FAILED)))
+        // The command of the later one is not in the log: it left another cell, or on another technology.
+        titles(*lteDone)
+        assertEquals(listOf("LTE_Radio_Link_Failure"), lost(LTE_HANDOVER_FROM_77_FAILED))
+        titles(*lteDone)
+        assertEquals(listOf("NR_Radio_Link_Failure"), titles(nr("UL-CCCH", NR_HANDOVER_FAILED)))
+        titles(nr("DL-DCCH", NR_HANDOVER, pci = 299), nr("UL-DCCH", NR_COMPLETE))
+        assertEquals(listOf("NR_Radio_Link_Failure"), titles(nr("UL-CCCH", NR_HANDOVER_FAILED)))
+        // The leg set up before the LTE cell was lost.
+        titles(lte("DL-DCCH", SCG_ADD), lte("UL-DCCH", RECONFIGURED))
+        lost(LTE_HANDOVER_FAILED)
+        assertEquals(listOf("NR_Radio_Link_Failure"), titles(lte("UL-DCCH", SCG_NOT_REACHED)))
+    }
+
+    /** Sent to LTE, the phone did not get there and set up a connection itself: that one's messages are no success. */
+    @Test
+    fun anotherConnectionIsNoHandoverDone() {
+        titles(nr("DL-DCCH", NR_TO_LTE), lte("UL-DCCH", LTE_SET_UP))
+        assertEquals(emptyList<String>(), titles(lte("UL-DCCH", RECONFIGURED)))
+        titles(nr("DL-DCCH", NR_TO_LTE), nr("DL-DCCH", NR_RELEASE_TO_LTE))
+        assertEquals(emptyList<String>(), titles(lte("UL-DCCH", RECONFIGURED)))
+    }
+
+    /** Shannon's log names no cell with a message: the handover's target is on the frequency of the last reading. */
+    @Test
+    fun aHandoverOnTheSameFrequencyNamesItsTarget() {
+        fun target() = events(L3.lteRrcMessage(++number, 5_000, 1, "DL-DCCH", bytes(LTE_HANDOVER_HERE), null, null)).single().also { assertEquals("LTE_Handover_Attempt", it.title) }.detail
+        assertEquals("PCI: 77", target())
+        tracker.serving(0, nr = false, earfcn = 6400)
+        assertEquals("EARFCN:6400, PCI: 77", target())
+        tracker.serving(0, nr = true)
+        assertEquals("PCI: 77", target())
+        assertEquals("EARFCN:1500, PCI: 77", events(lte("DL-DCCH", LTE_HANDOVER_HERE)).single().detail)
     }
 
     @Test
@@ -393,6 +490,91 @@ class EventCatalogueTest {
         assertEquals(listOf("LTE_Cell_Selection"), titles(DiagEvents.parse(++number, 7_000, 2, twice)!!, DiagEvents.parse(++number, 7_000, 2, twice)!!))
     }
 
+    /** RADIO_LINK_FAILURE_STAT of a lost link: one failure since connected and since active, then the cause. */
+    private fun lostLink(at: Long, cause: Int, sim: Int = 1) = DiagEvents.parse(++number, at, sim, bytes(0xCB, 0x07, 1, 0, 1, 0, cause, 0))!!
+
+    /** The other SIM's change of technology: time goes on. */
+    private fun later(at: Long) = DiagEvents.parse(++number, at, 2, bytes(0x51, 0x04, 0x24))!!
+
+    /** Titles, times and details of the first SIM's events. */
+    private fun first(vararg logs: ModemLog) = events(*logs).filter { it.slot == 0 }.map { Triple(it.title, it.at, it.detail) }
+
+    /** The phone need not ask for the connection again: the modem's report of the loss is then all there is. */
+    @Test
+    fun aLostLinkWithoutARequest() {
+        val lost = listOf(Triple("LTE_Radio_Link_Failure", 6_000L, "T310 expired, EARFCN:1500, PCI: 51"))
+        titles(lte("UL-DCCH", RECONFIGURED))
+        // Told once the longest T311 is over, at the time of the loss, and once.
+        assertEquals(emptyList<Any>(), first(lostLink(6_000, 2), later(36_000)))
+        assertEquals(lost, first(later(36_001)))
+        assertEquals(emptyList<Any>(), first(later(80_000)))
+        // A new connection: the phone gave the old one up.
+        assertEquals(emptyList<Any>(), first(lostLink(90_000, 2)))
+        assertEquals(
+            listOf(lost.single().copy(second = 90_000L), Triple("ERRC_Connection_Attempt", 95_000L, "EARFCN:1300, PCI: 77")),
+            first(lte("UL-CCCH", REQUEST_TMSI, 95_000, 1300, 77)),
+        )
+        assertEquals(emptyList<Any>(), first(later(200_000)))
+        // A request in time, at the longest T311 too: that one's event alone.
+        assertEquals(emptyList<Any>(), first(lostLink(210_000, 2)))
+        assertEquals(listOf(Triple("LTE_Radio_Link_Failure", 240_000L, "T310 expired, EARFCN:1500, PCI: 51")), first(lte("UL-CCCH", LTE_LOST, 240_000)))
+        assertEquals(emptyList<Any>(), first(later(300_000)))
+        // Released by the network after all: not lost.
+        assertEquals(emptyList<Any>(), first(lostLink(310_000, 2)))
+        assertEquals(listOf("ERRC_Connection_Complete"), first(lte("DL-DCCH", LTE_RELEASE, 311_000), later(400_000)).map { it.first })
+    }
+
+    /** Both of the modem's reports of one loss, in either order, and each SIM's own. */
+    @Test
+    fun aLostLinkReportedTwiceIsOne() {
+        fun v2(at: Long) = DiagEvents.parse(++number, at, 1, bytes(0x93, 0x0D, 1, 0, 1, 0, 2, 0, 0x14, 0x05, 0, 0, 0x4D, 0, 1, 2, 3, 4, 5, 6, 7, 8))!!
+        titles(lte("UL-DCCH", RECONFIGURED))
+        for ((at, pair) in listOf(10_000L to listOf(lostLink(10_000, 2), v2(10_000)), 100_000L to listOf(v2(100_000), lostLink(100_000, 2)))) {
+            assertEquals(listOf(Triple("LTE_Radio_Link_Failure", at, "T310 expired, EARFCN:1500, PCI: 51")), first(*pair.toTypedArray(), later(at + 40_000)))
+        }
+        assertEquals(
+            listOf(0 to "T310 expired, EARFCN:1500, PCI: 51", 1 to "RACH problem"),
+            events(lostLink(200_000, 2), lostLink(200_000, 3, sim = 2), later(240_000)).filter { it.title == "LTE_Radio_Link_Failure" }.sortedBy { it.slot }.map { it.slot to it.detail },
+        )
+    }
+
+    /** A handover that fails without a request: the modem's report tells of it, by the cell it left. */
+    @Test
+    fun aFailedHandoverWithoutARequest() {
+        titles(lte("DL-DCCH", LTE_HANDOVER), lte("UL-DCCH", RECONFIGURED, earfcn = 1300, pci = 77))
+        val failed = listOf(
+            Triple("LTE_Handover_Failure", 5_500L, null),
+            Triple("LTE_Radio_Link_Failure", 5_500L, "handover failure, EARFCN:1500, PCI: 51"),
+        )
+        assertEquals(failed, first(lostLink(5_500, 1), later(36_000)))
+        // The connection lost on the new cell, for another reason or long after: no handover failed.
+        titles(lte("DL-DCCH", LTE_HANDOVER, 50_000), lte("UL-DCCH", RECONFIGURED, 50_000, 1300, 77))
+        assertEquals(listOf(Triple("LTE_Radio_Link_Failure", 51_000L, "T310 expired, EARFCN:1300, PCI: 77")), first(lostLink(51_000, 2), later(90_000)))
+        titles(lte("DL-DCCH", LTE_HANDOVER, 100_000), lte("UL-DCCH", RECONFIGURED, 100_000, 1300, 77))
+        assertEquals(listOf("LTE_Radio_Link_Failure"), first(lostLink(111_000, 1), later(150_000)).map { it.first })
+        // With a request, each event is there once.
+        titles(lte("DL-DCCH", LTE_HANDOVER, 200_000), lte("UL-DCCH", RECONFIGURED, 200_000, 1300, 77))
+        assertEquals(
+            listOf("LTE_Handover_Failure", "LTE_Radio_Link_Failure"),
+            first(lostLink(200_500, 1), lte("UL-CCCH", LTE_HANDOVER_FAILED, 201_000), later(300_000)).map { it.first },
+        )
+    }
+
+    /** The request comes on the cell the phone found; the event names the one it lost. */
+    @Test
+    fun theCellALinkWasLostOn() {
+        fun request(hex: String) = events(lte("UL-CCCH", hex, earfcn = 6300, pci = 200)).last().also { assertEquals("LTE_Radio_Link_Failure", it.title) }.detail
+        // Never seen on a channel: its code alone.
+        assertEquals("other failure, PCI: 77", request(LTE_LOST_77))
+        titles(lte("UL-DCCH", RECONFIGURED, earfcn = 1300, pci = 77))
+        assertEquals("other failure, EARFCN:1300, PCI: 77", request(LTE_LOST_77))
+        // Between two channels of one code, the handover that failed left the first; a link lost after it, the second.
+        titles(lte("DL-DCCH", LTE_HANDOVER), lte("UL-DCCH", RECONFIGURED, earfcn = 2850))
+        assertEquals("handover failure, EARFCN:1500, PCI: 51", request(LTE_HANDOVER_FAILED))
+        titles(lte("DL-DCCH", LTE_HANDOVER), lte("UL-DCCH", RECONFIGURED, earfcn = 2850))
+        assertEquals("other failure, EARFCN:2850, PCI: 51", request(LTE_LOST))
+    }
+
     @Test
     fun theModemsCauseOfALostLteLink() {
         // RRC Connection Reestablishment Request (36.331, invented C-RNTI, PCI, MAC-I): otherFailure or
@@ -416,9 +598,9 @@ class EventCatalogueTest {
         // An event just after a request belongs to it, not to the next one.
         stat(8_500, 3)
         assertEquals("other failure, EARFCN:1500, PCI: 51", request(12_000))
-        // Too old; the list's end marker; a number past the list.
+        // Too old: that loss had no request, and this is another; the list's end marker; a number past the list.
         stat(20_000, 3)
-        assertEquals("other failure, EARFCN:1500, PCI: 51", request(60_000))
+        assertEquals(listOf(20_000L to "RACH problem", 60_000L to "other failure, EARFCN:1500, PCI: 51"), events(lte("UL-CCCH", "0246833abcd8", 60_000)).map { it.at to it.detail })
         stat(70_000, 8)
         assertEquals("other failure, EARFCN:1500, PCI: 51", request(70_100))
         stat(80_000, 40)

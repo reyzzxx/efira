@@ -24,6 +24,9 @@ import com.efira.app.modem.qc.ShellEvent
 import com.efira.app.modem.qc.ShellLinks
 import com.efira.app.modem.qc.slight
 
+/** The longest T304, the time a phone has to get into a cell it is sent to. */
+internal const val T304_MOST_MS = 10_000L
+
 /** An event on a SIM's connection, named in the usual style (LTE_RACH_Msg1, ERRC_Connection_Setup_OK, TAU_Attempt…). */
 class ModemEvent(
     /** System.currentTimeMillis(). */
@@ -99,6 +102,26 @@ class EventTracker(private val decode: (L3Message) -> AsnNode?) {
     /** An IMS call's end as the modem told it: when, "Drop" / "Failure" / "Complete", who ended it and why, in words. */
     private class Ended(val at: Long, val outcome: String, val side: String?, val why: String?)
 
+    /**
+     * A change of cell the phone confirmed at [at]. It does as it starts for the new cell (TS 36.331 5.3.5.4, 38.331
+     * 5.3.5.3): the access there comes after, and one that does not get through while T304 runs is the event [failure].
+     * [cell]: the EN-DC leg's new one. [source]: the PCI of the cell left, where the log named it.
+     */
+    private class Confirmed(val failure: String, val cell: String?, val at: Long, val source: Int? = null) {
+        fun mayFail(at: Long) = at - this.at in 0..T304_MOST_MS
+    }
+
+    /** An LTE cell a dedicated message was on. */
+    private class LteCell(val earfcn: Int, val pci: Int) {
+        override fun toString() = cell(earfcn, pci)
+    }
+
+    /**
+     * A link the modem reported lost at [at], on [cell], until the phone's reestablishment request tells of it.
+     * [handover]: the phone had not got into the cell of a handover.
+     */
+    private class Lost(val at: Long, val cause: String, val cell: LteCell?, val handover: Boolean)
+
     /** A REGISTER awaiting its response; [off]: a deregistration (expires 0). */
     private class Registration(val callId: String?, val off: Boolean) {
         /** The network challenged it (401/407): the REGISTER resent with credentials is the same attempt. */
@@ -119,6 +142,15 @@ class EventTracker(private val decode: (L3Message) -> AsnNode?) {
         var handover = false
         var nrHandover = false
         var toLte = false
+
+        /** The PCI of the cell the last handover's command came on, where the log named it. */
+        var source: Int? = null
+        /** The last cell change the phone confirmed, and that of its EN-DC leg: either may still fail ([Confirmed]). */
+        var confirmed: Confirmed? = null
+        var confirmedLeg: Confirmed? = null
+
+        /** The EARFCN it is on; null while unknown. */
+        var earfcn: Int? = null
 
         val lte = Measurements()
         val nr = Measurements()
@@ -159,17 +191,31 @@ class EventTracker(private val decode: (L3Message) -> AsnNode?) {
         /** Cells the modem's reports named as the new serving cell, newest last: readings leave those changes to them. */
         val named = ArrayDeque<Named>()
 
-        /** LTE RLF cause from the modem's RLF event, and when; when the last reestablishment request was sent. */
-        var rlfCause: String? = null
-        var rlfAt = Long.MIN_VALUE / 2
+        /** The LTE cells its dedicated messages were on, newest last, and the one the last handover's command came on. */
+        val cells = ArrayDeque<LteCell>()
+        var left: LteCell? = null
+
+        /** The lost link of the modem's RLF event, not told of yet; when the last reestablishment request was sent. */
+        var lost: Lost? = null
         var reestablishedAt = Long.MIN_VALUE / 2
 
         /** Events the modem told of ahead of their messages, with their times, newest last. */
         val told = ArrayDeque<Pair<String, Long>>()
 
-        fun forget() {
+        /** What comes next is no end of a handover before it: another command, another connection. */
+        fun closeHandover() {
             handover = false
-            rlfCause = null
+            nrHandover = false
+            toLte = false
+            source = null
+            left = null
+            confirmed = null
+        }
+
+        fun forget() {
+            closeHandover()
+            confirmedLeg = null
+            lost = null
             lte.clear()
             scgChange = null
             carriers = null
@@ -234,10 +280,12 @@ class EventTracker(private val decode: (L3Message) -> AsnNode?) {
         }
     }
 
-    /** A reading shows the SIM on an NR cell alone ([nr]) or on LTE. */
+    /** A reading shows the SIM on an NR cell alone ([nr]) or on LTE, on [earfcn] there. */
     @Synchronized
-    fun serving(slot: Int, nr: Boolean) {
-        sim(slot + 1).onNr = nr
+    fun serving(slot: Int, nr: Boolean, earfcn: Int? = null) {
+        val sim = sim(slot + 1)
+        sim.onNr = nr
+        sim.earfcn = earfcn
     }
 
     @Synchronized
@@ -251,6 +299,8 @@ class EventTracker(private val decode: (L3Message) -> AsnNode?) {
             is L3Message -> {
                 val sim = sim(log.sim)
                 if (log.layer == L3Layer.LTE_RRC || log.layer == L3Layer.NR_RRC) sim.rrcAt = log.at
+                // A new connection: the phone gave the lost one up without a request.
+                if (log.layer == L3Layer.LTE_RRC && log.name == "RRC Connection Request") lost(log.sim - 1, sim, out)
                 message(sim, log) { title, detail -> if (!toldBefore(sim, title, log.at)) add(title, detail) }
             }
             is DiagEvent -> eventReport(sim(log.sim), log, add)
@@ -279,9 +329,24 @@ class EventTracker(private val decode: (L3Message) -> AsnNode?) {
         return true
     }
 
-    /** Call timers: an unanswered INVITE (SIP Timer B), a CSFB that never left LTE (T3417ext). */
+    /** The link the modem reported lost, of which no reestablishment request told: its events, at the time of the loss. */
+    private fun lost(slot: Int, sim: Sim, out: MutableList<ModemEvent>) {
+        val lost = sim.lost ?: return
+        sim.lost = null
+        if (lost.handover) {
+            out.add(ModemEvent(lost.at, slot, "LTE_Handover_Failure", null))
+            sim.closeHandover()
+        }
+        out.add(ModemEvent(lost.at, slot, "LTE_Radio_Link_Failure", join(lost.cause, lost.cell?.toString())))
+    }
+
+    /**
+     * Timers: a lost link the phone can no longer ask to reestablish (T311), and those of a call, an unanswered INVITE
+     * (SIP Timer B) and a CSFB that never left LTE (T3417ext).
+     */
     private fun expire(out: MutableList<ModemEvent>) {
         for ((slot, sim) in sims) {
+            if (sim.lost?.let { now - it.at > RLF_CAUSE_MS } == true) lost(slot, sim, out)
             val call = sim.call ?: continue
             val end = call.ended
             if (end != null) {
@@ -372,9 +437,11 @@ class EventTracker(private val decode: (L3Message) -> AsnNode?) {
         if (message.channel == "DL-DCCH" || message.channel == "UL-DCCH") {
             sim.connected = true
             sim.onNr = false
+            sim.on(message)
         }
         when (message.name) {
             "RRC Connection Request" -> {
+                sim.earfcn = null
                 decode(message)?.find("s-TMSI")?.let { sim.tmsi = it.text() }
                 add("ERRC_Connection_Attempt", cell)
             }
@@ -391,19 +458,22 @@ class EventTracker(private val decode: (L3Message) -> AsnNode?) {
                 decode(message)?.find("redirectedCarrierInfo")?.children?.firstOrNull()?.let { lteRedirect(sim, it, add) }
             }
             "RRC Connection Reestablishment Request" -> {
+                val lostOn = lostOn(sim, message) ?: cell
+                if (message.detail == HANDOVER_FAILURE && !sim.handover && !sim.toLte) notReached(sim, message, cell, add)
                 if (sim.handover) add("LTE_Handover_Failure", cell)
                 if (sim.toLte) add("IRAT_NR_to_LTE_HO_Failure", cell)
                 sim.scgChange?.let { add("NR_SCG_${it}_Failure", sim.scgCell) }
-                sim.handover = false
-                sim.toLte = false
+                sim.closeHandover()
                 sim.scgChange = null
                 sim.scg = false
+                sim.confirmedLeg = null
+                sim.earfcn = null
                 sim.reestablishedAt = message.at
                 // The request has three causes, with "other failure" for a lost link; the modem's RLF event, if it
                 // came for this failure, gives the reason.
-                val cause = sim.rlfCause?.takeIf { (message.detail ?: OTHER_FAILURE) == OTHER_FAILURE && message.at - sim.rlfAt in 0..RLF_CAUSE_MS }
-                sim.rlfCause = null
-                add("LTE_Radio_Link_Failure", join(cause ?: message.detail, cell))
+                val cause = sim.lost?.takeIf { (message.detail ?: OTHER_FAILURE) == OTHER_FAILURE && message.at - it.at in 0..RLF_CAUSE_MS }?.cause
+                sim.lost = null
+                add("LTE_Radio_Link_Failure", join(cause ?: message.detail, lostOn))
             }
             "RRC Connection Reestablishment Complete" -> add("ERRC_Reestablishment_OK", cell)
             "RRC Connection Reestablishment Reject" -> {
@@ -414,15 +484,26 @@ class EventTracker(private val decode: (L3Message) -> AsnNode?) {
             "Security Mode Failure" -> add("ERRC_Security_Mode_Failure", null)
             // EN-DC leg failure, with its type.
             "SCG Failure Information NR" -> scgFailure(sim, message, add)
-            "Mobility From EUTRA Command" -> sim.call?.takeIf { it.tech == CSFB }?.left = true
+            "Mobility From EUTRA Command" -> {
+                // If this one fails, the phone gives the same cause (TS 36.331 5.3.7.4): the handover before it is done.
+                sim.closeHandover()
+                sim.call?.takeIf { it.tech == CSFB }?.left = true
+            }
             "RRC Connection Reconfiguration" -> reconfiguration(sim, message, add)
             "RRC Connection Reconfiguration Complete" -> {
-                if (sim.handover) add("LTE_Handover_Complete", cell)
-                if (sim.toLte) add("IRAT_NR_to_LTE_HO_Success", cell)
+                if (sim.handover) {
+                    add("LTE_Handover_Complete", cell)
+                    sim.confirmed = Confirmed("LTE_Handover_Failure", null, message.at, sim.source)
+                }
+                if (sim.toLte) {
+                    add("IRAT_NR_to_LTE_HO_Success", cell)
+                    sim.confirmed = Confirmed("IRAT_NR_to_LTE_HO_Failure", null, message.at, sim.source)
+                }
                 sim.carriers?.let { add("LTE_CA_Success", it) }
                 sim.scgChange?.let { change ->
                     add("NR_SCG_${change}_Success", sim.scgCell)
                     sim.scg = change != REMOVAL
+                    sim.confirmedLeg = if (change == REMOVAL) null else Confirmed("NR_SCG_${change}_Failure", sim.scgCell, message.at)
                 }
                 sim.handover = false
                 sim.toLte = false
@@ -448,8 +529,13 @@ class EventTracker(private val decode: (L3Message) -> AsnNode?) {
             }
         }
         tree.find("mobilityControlInfo")?.let { target ->
+            sim.closeHandover()
             sim.handover = true
-            add("LTE_Handover_Attempt", lteTarget(target) ?: message.arfcn?.let { cell(it, target.part("targetPhysCellId")?.value?.toIntOrNull()) })
+            sim.source = message.pci
+            sim.left = sim.cells.lastOrNull()?.takeIf { it.earfcn == message.arfcn && it.pci == message.pci }
+            // One that names no frequency stays on it. Not every modem's log names the cell a message came on.
+            sim.earfcn = lteFrequency(target) ?: message.arfcn ?: sim.earfcn
+            add("LTE_Handover_Attempt", lteTarget(target, sim.earfcn))
         }
         tree.find("sCellToAddModList-r10")?.children?.takeIf { it.isNotEmpty() }?.let { added ->
             val cells = added.mapNotNull { scell ->
@@ -477,13 +563,49 @@ class EventTracker(private val decode: (L3Message) -> AsnNode?) {
         }
     }
 
-    /** The EN-DC leg failed: any pending leg change failed with it. */
+    /** The EN-DC leg failed: any pending leg change failed with it, or the one confirmed whose cell was not reached. */
     private fun scgFailure(sim: Sim, message: L3Message, add: (String, String?) -> Unit) {
-        sim.scgChange?.takeIf { it != REMOVAL }?.let { add("NR_SCG_${it}_Failure", sim.scgCell) }
+        val tree = decode(message)
+        val type = (tree?.find("failureType-r15") ?: tree?.find("failureType"))?.value
+        val pending = sim.scgChange?.takeIf { it != REMOVAL }
+        if (pending != null) add("NR_SCG_${pending}_Failure", sim.scgCell)
+        else if (type?.startsWith("synchReconfigFailure") == true) sim.confirmedLeg?.takeIf { it.mayFail(message.at) }?.let { add(it.failure, it.cell) }
         sim.scgChange = null
         sim.scg = false
-        val tree = decode(message)
-        add("NR_Radio_Link_Failure", (tree?.find("failureType-r15") ?: tree?.find("failureType"))?.value)
+        sim.confirmedLeg = null
+        add("NR_Radio_Link_Failure", type)
+    }
+
+    /**
+     * The phone gave up a handover: the one it confirmed last, whose cell it did not reach. Its request is on the cell's
+     * technology it left and names that cell (TS 36.331 and 38.331, 5.3.7.4); with another it is about a later handover,
+     * whose command the log lacks.
+     */
+    private fun notReached(sim: Sim, request: L3Message, cell: String?, add: (String, String?) -> Unit) {
+        val last = sim.confirmed?.takeIf { it.mayFail(request.at) } ?: return
+        if ((request.layer == L3Layer.LTE_RRC) != (last.failure == "LTE_Handover_Failure")) return
+        val left = decode(request)?.find("physCellId")?.value?.toIntOrNull()
+        if (last.source == null || left == null || left == last.source) add(last.failure, cell)
+    }
+
+    /** The dedicated message is on an LTE cell; not every modem's log names it. */
+    private fun Sim.on(message: L3Message) {
+        val earfcn = message.arfcn ?: return
+        val pci = message.pci ?: return
+        if (cells.lastOrNull()?.let { it.earfcn == earfcn && it.pci == pci } == true) return
+        if (cells.size >= CELLS_KEPT) cells.removeFirst()
+        cells.addLast(LteCell(earfcn, pci))
+    }
+
+    /**
+     * The cell a reestablishment request says the link was lost on. It names its PCI alone (TS 36.331 5.3.7.4: for a
+     * handover that failed, that of the cell left); the EARFCN is from the messages before. The request itself is on
+     * the cell the phone found. Null where it can't be read.
+     */
+    private fun lostOn(sim: Sim, request: L3Message): String? {
+        val pci = decode(request)?.find("physCellId")?.value?.toIntOrNull() ?: return null
+        val known = sim.left?.takeIf { request.detail == HANDOVER_FAILURE && it.pci == pci } ?: sim.cells.lastOrNull { it.pci == pci }
+        return known?.toString() ?: request.arfcn?.takeIf { request.pci == pci }?.let { cell(it, pci) } ?: "PCI: $pci"
     }
 
     /** Release with redirection: to NR (followed until registration there), LTE, or 2G/3G for a call. */
@@ -532,14 +654,14 @@ class EventTracker(private val decode: (L3Message) -> AsnNode?) {
             "RRC Setup Request" -> add("NRRC_Connection_Attempt", cell)
             "RRC Setup Complete" -> {
                 sim.nr.clear()
-                sim.nrHandover = false
+                sim.closeHandover()
                 add("NRRC_Connection_Setup_OK", cell)
             }
             "RRC Reject" -> add("NRRC_Connection_Setup_Failure", cell)
             "RRC Release" -> {
                 sim.connected = false
                 sim.nr.clear()
-                sim.nrHandover = false
+                sim.closeHandover()
                 add("NRRC_Connection_Complete", cell)
                 decode(message)?.find("redirectedCarrierInfo")?.children?.firstOrNull()?.takeIf { it.name == "eutra" }?.let { target ->
                     sim.redirect = NR_TO_LTE
@@ -547,10 +669,10 @@ class EventTracker(private val decode: (L3Message) -> AsnNode?) {
                 }
             }
             "RRC Reestablishment Request" -> {
+                if (!sim.nrHandover && !sim.toLte && decode(message)?.find("reestablishmentCause")?.value == "handoverFailure") notReached(sim, message, cell, add)
                 if (sim.nrHandover) add("NR_Handover_Failure", cell)
                 if (sim.toLte) add("IRAT_NR_to_LTE_HO_Failure", cell)
-                sim.nrHandover = false
-                sim.toLte = false
+                sim.closeHandover()
                 add("NR_Radio_Link_Failure", cell)
             }
             "SCG Failure Information" -> scgFailure(sim, message, add)
@@ -558,12 +680,15 @@ class EventTracker(private val decode: (L3Message) -> AsnNode?) {
                 val tree = decode(message) ?: return
                 tree.find("measConfig")?.let(sim.nr::configure)
                 tree.find("masterCellGroup")?.find("reconfigurationWithSync")?.let { sync ->
+                    sim.closeHandover()
                     sim.nrHandover = true
+                    sim.source = message.pci
                     add("NR_Handover_Request", nrCell(sync))
                 }
             }
             "RRC Reconfiguration Complete" -> if (sim.nrHandover) {
                 sim.nrHandover = false
+                sim.confirmed = Confirmed("NR_Handover_Failure", null, message.at, sim.source)
                 add("NR_Handover_Success", cell)
             }
             "Mobility From NR Command" -> mobilityFromNr(sim, message, add)
@@ -573,9 +698,11 @@ class EventTracker(private val decode: (L3Message) -> AsnNode?) {
 
     /** NR-to-LTE handover: the target comes from the LTE reconfiguration inside the command. */
     private fun mobilityFromNr(sim: Sim, message: L3Message, add: (String, String?) -> Unit) {
+        sim.closeHandover()
         val tree = decode(message) ?: return
         if (tree.find("targetRAT-Type")?.value != "eutra") return
         sim.toLte = true
+        sim.source = message.pci
         // The decoder expands the embedded LTE reconfiguration in place.
         add("IRAT_NR_to_LTE_HO_Request", tree.find("targetRAT-MessageContainer")?.find("mobilityControlInfo")?.let(::lteTarget))
     }
@@ -926,12 +1053,15 @@ class EventTracker(private val decode: (L3Message) -> AsnNode?) {
                 add("EVS_Codec_Detected", join(bandwidth(4)?.let { "Encoder $it" }, bandwidth(5)?.let { "Decoder $it" }))
             }
             DiagEvents.LTE_ESM_TIMER_EXPIRY -> add("LTE_ESM_Timer_Expiry", event.u8(0)?.let { DiagEvents.ESM_TIMERS[it] })
-            // No event of its own: the cause goes into the reestablishment request's LTE_Radio_Link_Failure. One right
-            // after a request belongs to that request and arrived too late for it.
+            // Its cause goes into the reestablishment request's LTE_Radio_Link_Failure; without a request that event is
+            // made of this one alone ([lost]). One right after a request belongs to that request and arrived too late
+            // for it. The cell in the _V2 is not read: a masked log lacks it.
             DiagEvents.LTE_RLF_STAT, DiagEvents.LTE_RLF_STAT_V2 -> {
                 if (event.at - sim.reestablishedAt in 0..RLF_LATE_MS) return
-                sim.rlfCause = DiagEvents.rlfCause(event) ?: return
-                sim.rlfAt = event.at
+                val cause = DiagEvents.rlfCause(event) ?: return
+                val handover = cause == HANDOVER_FAILURE &&
+                    (sim.handover || sim.confirmed?.let { it.failure == "LTE_Handover_Failure" && it.mayFail(event.at) } == true)
+                sim.lost = Lost(event.at, cause, sim.left?.takeIf { handover } ?: sim.cells.lastOrNull(), handover)
             }
         }
     }
@@ -1002,6 +1132,9 @@ class EventTracker(private val decode: (L3Message) -> AsnNode?) {
         /** Reestablishment cause for a lost link (TS 36.331 ReestablishmentCause otherFailure). */
         const val OTHER_FAILURE = "other failure"
 
+        /** … and for a handover whose cell was not reached (handoverFailure). */
+        const val HANDOVER_FAILURE = "handover failure"
+
         /** [CellReport.kind]s of the reselection reports; cell reports use their cause (0 to 3). */
         const val RESELECTION_STARTED = 10
         const val RESELECTION_FAILED = 11
@@ -1022,7 +1155,13 @@ class EventTracker(private val decode: (L3Message) -> AsnNode?) {
         const val SIGNALLED_MS = 300_000L
         const val NAMED_KEPT = 4
 
-        /** An RLF event's cause applies to the next reestablishment request within T311's maximum (30 s). */
+        /** LTE cells kept to tell the channel of a lost one: a request names a cell of the last connection. */
+        const val CELLS_KEPT = 8
+
+        /**
+         * An RLF event's cause applies to the next reestablishment request within T311's maximum (30 s); with none by
+         * then, the event stands for itself.
+         */
         const val RLF_CAUSE_MS = 30_000L
 
         /** An event the modem told of and its message are this close by the modem's clock and the phone's. */
@@ -1087,10 +1226,13 @@ class EventTracker(private val decode: (L3Message) -> AsnNode?) {
 
         fun cell(earfcn: Int, pci: Int?): String = if (pci != null) "EARFCN:$earfcn, PCI: $pci" else "EARFCN:$earfcn"
 
-        /** An LTE handover target: EARFCN (or the current one) and PCI. */
-        fun lteTarget(info: AsnNode): String? {
-            val earfcn = (info.find("dl-CarrierFreq-v9e0") ?: info.find("dl-CarrierFreq"))?.value?.toIntOrNull() ?: return null
-            return cell(earfcn, info.part("targetPhysCellId")?.value?.toIntOrNull())
+        /** The EARFCN an LTE handover names; null when it stays on the current one. */
+        fun lteFrequency(info: AsnNode): Int? = (info.find("dl-CarrierFreq-v9e0") ?: info.find("dl-CarrierFreq"))?.value?.toIntOrNull()
+
+        /** An LTE handover target: EARFCN (or the [current] one, where known) and PCI. */
+        fun lteTarget(info: AsnNode, current: Int? = null): String? {
+            val pci = info.part("targetPhysCellId")?.value?.toIntOrNull()
+            return (lteFrequency(info) ?: current)?.let { cell(it, pci) } ?: pci?.let { "PCI: $it" }
         }
 
         /** The NR SpCell a sync reconfiguration moves to: SSB ARFCN and PCI. */

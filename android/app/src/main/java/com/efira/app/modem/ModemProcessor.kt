@@ -246,7 +246,7 @@ class ModemProcessor @JvmOverloads constructor(
         mibs.onReading(sim)
         when (sim.mode) {
             NetworkMode.NR_SA -> turns.serving(sim.slot, nr = true)
-            NetworkMode.LTE, NetworkMode.LTE_CA, NetworkMode.NR_NSA -> turns.serving(sim.slot, nr = false)
+            NetworkMode.LTE, NetworkMode.LTE_CA, NetworkMode.NR_NSA -> turns.serving(sim.slot, nr = false, sim.primary?.takeIf { it.rat == Rat.LTE }?.arfcn)
             else -> Unit
         }
         sim.diag?.let { diag ->
