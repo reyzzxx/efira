@@ -117,8 +117,12 @@ internal fun ColumnScope.EfsFiles(modem: ModemMonitor, visible: Boolean, editor:
         if (!visible) return@LaunchedEffect
         loading = true
         error = null
+        listing = null
+        space = null
         listing = try {
             modem.efsList(path)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (failure: Exception) {
             error = describe(context, failure)
             null
@@ -347,6 +351,8 @@ private fun ColumnScope.EfsFileView(
             told = stat
             content = modem.efsRead(path, VIEW_MAX, stat?.size?.takeIf { it >= 0 })
             missing = content == null
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (failure: Exception) {
             content = null
             error = describe(context, failure)

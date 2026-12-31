@@ -52,6 +52,8 @@ internal fun ColumnScope.EfsDecoded(modem: ModemMonitor, visible: Boolean, onOpe
         error = null
         try {
             items = modem.efsDecoded()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (failure: Exception) {
             error = failure.message ?: failure.javaClass.simpleName
         }

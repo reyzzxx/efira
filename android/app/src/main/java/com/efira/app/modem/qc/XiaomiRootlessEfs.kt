@@ -222,7 +222,23 @@ internal class XiaomiRootlessEfs(private val gate: Gate = ShizukuGate) {
             extRequest.recycle()
             extReply.recycle()
         }
-        if (!latch.await(timeoutMs, TimeUnit.MILLISECONDS)) throw Retryable("the modem hook did not answer")
+        // A cancelled listing must not abort between sending the hook and receiving its reply: finish this exchange,
+        // then tell the caller by restoring the interrupt and stopping at the next safe point. Otherwise a pending
+        // serial or open EFS handle could be left behind.
+        var interrupted = false
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+        var answered = false
+        while (!answered) {
+            val left = deadline - System.nanoTime()
+            if (left <= 0) break
+            try {
+                answered = latch.await(left, TimeUnit.NANOSECONDS)
+            } catch (_: InterruptedException) {
+                interrupted = true
+            }
+        }
+        if (interrupted) Thread.currentThread().interrupt()
+        if (!answered) throw Retryable("the modem hook did not answer")
         parseHook(aligned)?.let { return it }
         for (attempt in 0 until 5) {
             radioReply(started)?.let { return it }
@@ -309,6 +325,11 @@ internal class XiaomiRootlessEfs(private val gate: Gate = ShizukuGate) {
         throw EfsFailure(what, errno)
     }
 
+    /** Stops a cancelled read between complete modem exchanges, after the exchange in flight has finished. */
+    private fun checkCancelled() {
+        if (Thread.interrupted()) throw java.util.concurrent.CancellationException("EFS request cancelled")
+    }
+
     private fun event4(path: String): HookReply = exchange(hookPayload(EVENT_EFS_READ, path), retries = 2, timeoutMs = 4000)
 
     private fun hookPayload(event: Int, path: String, sub: Int = 0): ByteArray {
@@ -324,7 +345,7 @@ internal class XiaomiRootlessEfs(private val gate: Gate = ShizukuGate) {
 
     // ── EFS reads ───────────────────────────────────────────────────────
 
-    fun efsRead(path: String, max: Int = 65_536, listed: Int? = null): ByteArray? {
+    fun efsRead(path: String, max: Int = 65_536, listed: Int? = null): ByteArray? = synchronized(lock) {
         val limit = if (max <= 0) EFS_MAX_READ else max
         val direct = try {
             event4(path)
@@ -332,6 +353,7 @@ internal class XiaomiRootlessEfs(private val gate: Gate = ShizukuGate) {
             null
         }
         if (direct != null) {
+            checkCancelled()
             if (direct.ret == 0) {
                 val count = minOf(limit, direct.data.size)
                 return direct.data.copyOf(count)
@@ -339,6 +361,7 @@ internal class XiaomiRootlessEfs(private val gate: Gate = ShizukuGate) {
             if (direct.ret == 4) return null
             if (direct.ret != 0) throw EfsFailure("open", direct.ret)
         }
+        checkCancelled()
         // The whole-file QMI response was not seen (large unaligned radio-log line, or a hook race): use EFS2 chunks.
         return efsReadByOpen(path, limit, listed)
     }
@@ -353,10 +376,12 @@ internal class XiaomiRootlessEfs(private val gate: Gate = ShizukuGate) {
             if (file >= 0 && err == 0) {
                 val out = ByteArrayOutputStream()
                 try {
+                    checkCancelled()
                     while (out.size() < max) {
                         val want = minOf(max - out.size(), EFS_CHUNK)
                         val read = efsAsk(Req(EFS_READ).u32(file).u32(want).u32(out.size()).build(), retry = true)
                             ?: refused("read", -1)
+                        checkCancelled()
                         if (read.size < 20) refused("read", 0)
                         val errno = i32(read, 16)
                         if (errno != 0) refused("read", errno)
@@ -372,6 +397,7 @@ internal class XiaomiRootlessEfs(private val gate: Gate = ShizukuGate) {
                 return out.toByteArray()
             }
             if (err != 0) {
+                checkCancelled()
                 var size = listed ?: -1
                 if (size < 0) {
                     val st = statCall(EFS_STAT, path)
@@ -392,6 +418,7 @@ internal class XiaomiRootlessEfs(private val gate: Gate = ShizukuGate) {
         val pathBytes = path.toByteArray(StandardCharsets.UTF_8)
         val request = Req(EFS_GET).u32(size).u32(pathBytes.size + 1).u16(nextSeq()).bytes(pathBytes).bytes(byteArrayOf(0)).build()
         val reply = efsAsk(request, retry = true) ?: return null
+        checkCancelled()
         if (reply.size < 14) return null
         val bytes = i32(reply, 4)
         val err = i32(reply, 8)
@@ -402,6 +429,7 @@ internal class XiaomiRootlessEfs(private val gate: Gate = ShizukuGate) {
 
     private fun efsReadLink(path: String): String? {
         val reply = efsAsk(Req(EFS_READLINK).text(path).build(), retry = true) ?: return null
+        checkCancelled()
         if (reply.size < 8 || i32(reply, 4) != 0) return null
         val target = cstr(reply, 8)
         return target.takeIf { it.isNotEmpty() }
@@ -409,18 +437,23 @@ internal class XiaomiRootlessEfs(private val gate: Gate = ShizukuGate) {
 
     // ── EFS metadata ────────────────────────────────────────────────────
 
-    fun efsListing(path: String): EfsListing {
+    fun efsListing(path: String): EfsListing = synchronized(lock) {
         val reply = efsAsk(Req(EFS_OPENDIR).text(path).build(), retry = true) ?: throw EfsFailure("list", 0, silent = true)
         if (reply.size < 12) throw EfsFailure("list", 0, silent = true)
         val dir = i32(reply, 4)
         val err = i32(reply, 8)
-        if (err != 0) throw EfsFailure("opendir", err)
+        if (err != 0) {
+            checkCancelled()
+            throw EfsFailure("opendir", err)
+        }
         val entries = ArrayList<EfsEntry>()
         var cut = false
         try {
+            checkCancelled()
             var seqNo = 1
             while (seqNo <= EFS_DIR_MAX) {
                 val row = efsAsk(Req(EFS_READDIR).u32(dir).u32(seqNo).build(), retry = true)
+                checkCancelled()
                 if (row == null || row.size < 41 || i32(row, 12) != 0) {
                     cut = true
                     break
@@ -446,6 +479,7 @@ internal class XiaomiRootlessEfs(private val gate: Gate = ShizukuGate) {
     /** (stat, errno): errno -1 means no reply, 0 success. */
     private fun statCall(command: Int, path: String): Pair<RawStat?, Int>? {
         val reply = efsAsk(Req(command).text(path).build(), retry = true) ?: return null
+        checkCancelled()
         if (reply.size >= 8) {
             val err = i32(reply, 4)
             if (err != 0) return null to err
@@ -463,7 +497,7 @@ internal class XiaomiRootlessEfs(private val gate: Gate = ShizukuGate) {
         return stat to 0
     }
 
-    fun efsStat(path: String): EfsStat? {
+    fun efsStat(path: String): EfsStat? = synchronized(lock) {
         var result = statCall(EFS_LSTAT, path)
         var stat = result?.first
         var err = result?.second ?: -1
@@ -486,8 +520,9 @@ internal class XiaomiRootlessEfs(private val gate: Gate = ShizukuGate) {
         return EfsStat(stat.mode, stat.size, stat.mtime.toLong(), link)
     }
 
-    fun efsSpace(): EfsSpace? {
+    fun efsSpace(): EfsSpace? = synchronized(lock) {
         val reply = efsAsk(Req(EFS_STATFS).text("/").build(), retry = true) ?: return null
+        checkCancelled()
         if (reply.size < 8 || i32(reply, 4) != 0) return null
         var at = 8
         while (at + 16 <= reply.size) {
@@ -580,7 +615,7 @@ internal class XiaomiRootlessEfs(private val gate: Gate = ShizukuGate) {
         return failure
     }
 
-    fun efsWrite(path: String, content: ByteArray, item: Boolean, wide: Boolean) {
+    fun efsWrite(path: String, content: ByteArray, item: Boolean, wide: Boolean): Unit = synchronized(lock) {
         if (!(if (wide) sane(path) && !path.endsWith("/") else writable(path))) throw EfsFailure("path not allowed", 0)
         val regular = !item
         if (content.isEmpty() && !(wide && regular)) throw EfsFailure("bad size", 0)
@@ -607,7 +642,7 @@ internal class XiaomiRootlessEfs(private val gate: Gate = ShizukuGate) {
         }
     }
 
-    fun efsDelete(path: String, wide: Boolean, directory: Boolean) {
+    fun efsDelete(path: String, wide: Boolean, directory: Boolean): Unit = synchronized(lock) {
         if (!(if (wide) sane(path) && !path.endsWith("/") else writable(path))) throw EfsFailure("path not allowed", 0)
         if (wide && directory) {
             val reply = efsAsk(Req(EFS_RMDIR).text(path).build(), retry = false) ?: refused("rmdir", -1)
@@ -619,21 +654,21 @@ internal class XiaomiRootlessEfs(private val gate: Gate = ShizukuGate) {
         if (err != 0 && err != 2) refused("unlink", err)
     }
 
-    fun efsMkdir(path: String, wide: Boolean) {
+    fun efsMkdir(path: String, wide: Boolean): Unit = synchronized(lock) {
         if (!wide || !sane(path) || path.endsWith("/")) throw EfsFailure("path not allowed", 0)
         mkdirs(path)
         val err = mkdir(path)
         if (err != 0 && err != 17) refused("mkdir", err)
     }
 
-    fun efsChmod(path: String, mode: Int, wide: Boolean) {
+    fun efsChmod(path: String, mode: Int, wide: Boolean): Unit = synchronized(lock) {
         if (!wide || !sane(path) || path.endsWith("/")) throw EfsFailure("path not allowed", 0)
         if (mode < 0 || mode > EFS_PERMISSIONS) throw EfsFailure("bad mode", 0)
         val err = chmod(path, mode)
         if (err != 0) refused("chmod", err)
     }
 
-    fun efsCommit(): EfsSync {
+    fun efsCommit(): EfsSync = synchronized(lock) {
         val request = Req(EFS_SYNC).u16(nextSeq()).text("/").build()
         val reply = efsAsk(request, retry = false) ?: throw EfsFailure("sync", 0)
         if (reply.size < 8) throw EfsFailure("sync", 0)
@@ -658,7 +693,7 @@ internal class XiaomiRootlessEfs(private val gate: Gate = ShizukuGate) {
         }
     }
 
-    fun efsSynced(token: Long): Boolean? {
+    fun efsSynced(token: Long): Boolean? = synchronized(lock) {
         val value = token.toInt()
         val request = Req(EFS_SYNC_STATUS).u16(nextSeq()).u32(value).text("/").build()
         val reply = efsAsk(request, retry = true) ?: return null
@@ -730,7 +765,9 @@ internal class XiaomiRootlessEfs(private val gate: Gate = ShizukuGate) {
 
     fun diagPacket(packet: ByteArray): ByteArray {
         if (packet.isEmpty()) throw IOException("bad packet")
-        return event66(packet, waitMs = 1000, retry = false) ?: throw IOException("no answer")
+        val reply = event66(packet, waitMs = 1000, retry = false) ?: throw IOException("no answer")
+        checkCancelled()
+        return reply
     }
 
     fun modemMode(lowPower: Boolean) {
