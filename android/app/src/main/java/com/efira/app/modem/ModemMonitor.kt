@@ -484,6 +484,9 @@ class ModemMonitor(
     /** The bands the modem's hardware has, by technology ("lte" → 1, 3, 7…); empty until read with root. */
     val hardwareBands: Map<String, List<Int>> get() = qualcomm.hardwareBands
 
+    /** Whether the EFS/NV page can use the rootless Xiaomi path (Shizuku, when root is not in use). */
+    val rootlessEfsAvailable: Boolean get() = qualcomm.rootlessEfsAvailable
+
     val logs = LogStore(context)
 
     /** The session being recorded (or the last one); its log gets readings (raw with root), signalling and location. */

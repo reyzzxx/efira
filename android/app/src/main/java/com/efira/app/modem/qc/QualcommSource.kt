@@ -64,6 +64,20 @@ class QualcommSource(
         arguments = { "-md " + diagMdMode() },
     )
 
+    @Volatile
+    private var xiaomiRootless: XiaomiRootlessEfs? = null
+
+    /** EFS/NV without root on a Xiaomi Qualcomm phone, when root is not in use (through Shizuku's shell user). */
+    @Synchronized
+    private fun rootlessEfs(): XiaomiRootlessEfs? {
+        if (RootShell.access.value == RootAccess.GRANTED) return null
+        xiaomiRootless?.let { return it }
+        return XiaomiRootlessEfs.create(context)?.also { xiaomiRootless = it }
+    }
+
+    /** Whether the EFS/NV tools can use the rootless Xiaomi path on this phone now. */
+    val rootlessEfsAvailable: Boolean get() = rootlessEfs() != null
+
     /** DIAG helper read mode (efira-diagd -md): memory-device for any modem, or for an external one only. */
     private fun diagMdMode() = if (memoryDevice()) "auto" else "external"
 
@@ -258,7 +272,7 @@ class QualcommSource(
      * its software has by default (asked over DIAG). Read-only, via the DIAG helper. Blocking.
      */
     fun efsDecoded(): List<EfsMisc.Item> {
-        diag.ensure()
+        if (rootlessEfs() == null) diag.ensure()
         fun read(path: String): ByteArray? = runCatching { efsRead(path, EfsMisc.MAX) }.getOrNull()
         fun swDefault(tdd: Boolean): ByteArray? = runCatching { EfsMisc.swDefault(diagPacket(EfsMisc.swDefaultQuery(tdd))) }.getOrNull()
         return EfsMisc.decode(::read, swDefault(false), swDefault(true))
@@ -312,6 +326,7 @@ class QualcommSource(
 
     /** Lists a modem file system (EFS) directory via the DIAG helper. Throws with the modem's errno on failure. */
     fun efsListing(path: String): EfsListing {
+        rootlessEfs()?.let { return it.efsListing(path) }
         val reply = efsAsk(JSONObject().put("cmd", "efs_ls").put("path", path))
         val entries = reply.optJSONArray("entries")
         val list = (0 until (entries?.length() ?: 0)).mapNotNull { index ->
@@ -325,6 +340,7 @@ class QualcommSource(
 
     /** What the modem reports for a path; null if nothing is there. */
     fun efsStat(path: String): EfsStat? {
+        rootlessEfs()?.let { return it.efsStat(path) }
         diag.ensure()
         val reply = filesRequest(JSONObject().put("cmd", "efs_stat").put("path", path))
         if (!reply.optBoolean("ok")) {
@@ -340,6 +356,7 @@ class QualcommSource(
      * files of any length in pieces. Throws with the modem's errno when refused.
      */
     fun efsWrite(path: String, content: ByteArray, item: Boolean = true, wide: Boolean = false) {
+        rootlessEfs()?.let { it.efsWrite(path, content, item, wide); return }
         var at = 0
         do {
             val piece = if (wide && !item) minOf(content.size - at, WRITE_PIECE) else content.size
@@ -354,6 +371,7 @@ class QualcommSource(
 
     /** Removes an NV item file (back to default); no-op if absent. [wide]: any file, or an empty [directory]. */
     fun efsDelete(path: String, wide: Boolean = false, directory: Boolean = false) {
+        rootlessEfs()?.let { it.efsDelete(path, wide, directory); return }
         val body = JSONObject().put("cmd", "efs_delete").put("path", path)
         if (wide) body.put("wide", true)
         if (directory) body.put("dir", true)
@@ -362,16 +380,19 @@ class QualcommSource(
 
     /** Creates a directory and its parents; an existing one is not an error (for the editor). */
     fun efsMkdir(path: String) {
+        rootlessEfs()?.let { it.efsMkdir(path, wide = true); return }
         efsAsk(JSONObject().put("cmd", "efs_mkdir").put("path", path).put("wide", true))
     }
 
     /** Sets the permission bits ([mode], 0..07777) of a file or directory (for the editor). */
     fun efsChmod(path: String, mode: Int) {
+        rootlessEfs()?.let { it.efsChmod(path, mode, wide = true); return }
         efsAsk(JSONObject().put("cmd", "efs_chmod").put("path", path).put("mode", mode and EfsEntry.PERMISSIONS).put("wide", true))
     }
 
     /** Size and free space of the modem file system; null if the helper can't parse the modem's numbers. */
     fun efsSpace(): EfsSpace? {
+        rootlessEfs()?.let { return it.efsSpace() }
         val reply = efsAsk(JSONObject().put("cmd", "efs_space"))
         val block = reply.optLong("block")
         if (block <= 0 || !reply.has("blocks") || !reply.has("avail")) return null
@@ -408,6 +429,7 @@ class QualcommSource(
 
     /** Syncs and refreshes EFS after a write (RadioControl). The flash sync continues for a while ([EfsSync]). */
     fun efsCommit(): EfsSync {
+        rootlessEfs()?.let { return it.efsCommit() }
         diag.ensure()
         val reply = diag.request(JSONObject().put("cmd", "efs_commit"))
         if (!reply.optBoolean("ok")) throw IOException(reply.optString("error", "commit refused"))
@@ -416,6 +438,7 @@ class QualcommSource(
 
     /** Whether the sync [efsCommit] started has reached flash; null when the modem doesn't answer that. */
     fun efsSynced(token: Long): Boolean? {
+        rootlessEfs()?.let { return it.efsSynced(token) }
         diag.ensure()
         val reply = diag.request(JSONObject().put("cmd", "efs_synced").put("sync", token))
         return if (reply.optBoolean("ok")) reply.optBoolean("synced") else null
@@ -423,18 +446,27 @@ class QualcommSource(
 
     /** A SIM's numbered NV item (slot from 0) as the modem returns it; throws when the modem rejects the command. */
     fun nvItemRead(item: Int, slot: Int): NvItem {
+        rootlessEfs()?.let { return it.nvItemRead(item, slot) }
         val reply = diagAsk(JSONObject().put("cmd", "nv_read").put("item", item).put("sim", slot))
         return NvItem(reply.optInt("status"), hexToBytes(reply.optString("hex")))
     }
 
     /** Writes a numbered NV item (at most 128 bytes, zero-padded); returns the modem's status, 0 on success. */
-    fun nvItemWrite(item: Int, slot: Int, content: ByteArray): Int =
-        diagAsk(JSONObject().put("cmd", "nv_write").put("item", item).put("sim", slot).put("hex", hexOf(content, 0, content.size))).optInt("status")
+    fun nvItemWrite(item: Int, slot: Int, content: ByteArray): Int {
+        rootlessEfs()?.let { return it.nvItemWrite(item, slot, content) }
+        return diagAsk(JSONObject().put("cmd", "nv_write").put("item", item).put("sim", slot).put("hex", hexOf(content, 0, content.size))).optInt("status")
+    }
 
     /** Sends the service programming code (six digits); true if accepted and NV items are unlocked for writing. */
-    fun serviceCode(code: String): Boolean = diagAsk(JSONObject().put("cmd", "spc").put("code", code)).optBoolean("unlocked")
+    fun serviceCode(code: String): Boolean {
+        rootlessEfs()?.let { return it.serviceCode(code) }
+        return diagAsk(JSONObject().put("cmd", "spc").put("code", code)).optBoolean("unlocked")
+    }
 
-    fun diagPacket(packet: ByteArray): ByteArray = hexToBytes(diagAsk(JSONObject().put("cmd", "packet").put("hex", hexOf(packet, 0, packet.size))).optString("hex"))
+    fun diagPacket(packet: ByteArray): ByteArray {
+        rootlessEfs()?.let { return it.diagPacket(packet) }
+        return hexToBytes(diagAsk(JSONObject().put("cmd", "packet").put("hex", hexOf(packet, 0, packet.size))).optString("hex"))
+    }
 
     /** A command the modem may reject: throws [DiagRefusal] with the reply's first byte, [IOException] if none came. */
     private fun diagAsk(body: JSONObject): JSONObject {
@@ -456,6 +488,7 @@ class QualcommSource(
 
     /** Puts the modem into low power (radio off) or back online via DIAG, around a settings change. */
     fun modemMode(lowPower: Boolean) {
+        rootlessEfs()?.let { it.modemMode(lowPower); return }
         diag.ensure()
         val reply = diag.request(JSONObject().put("cmd", "modem_mode").put("mode", if (lowPower) "lpm" else "online"))
         if (!reply.optBoolean("ok")) throw IOException(reply.optString("error", "mode refused"))
@@ -1002,6 +1035,7 @@ class QualcommSource(
      * length.
      */
     fun efsRead(path: String, max: Int = 65_536, listed: Int? = null): ByteArray? {
+        rootlessEfs()?.let { return it.efsRead(path, max, listed) }
         diag.ensure()
         val out = java.io.ByteArrayOutputStream()
         while (out.size() < max) {
