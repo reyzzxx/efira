@@ -49,7 +49,7 @@ internal object ShizukuGate : Gate {
      * with comes back in the reply, and is then called through Shizuku too. Throws when the service manager can't be asked.
      */
     override fun found(service: String): IBinder? {
-        binder(service)?.let { return it }
+        runCatching { binder(service) }.getOrNull()?.let { return it }
         val asked = ShizukuBinderWrapper(Class.forName("com.android.internal.os.BinderInternal").getMethod("getContextObject").invoke(null) as IBinder)
         val manager = manager(asked)
         var failure: Throwable? = null

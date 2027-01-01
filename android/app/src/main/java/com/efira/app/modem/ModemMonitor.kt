@@ -484,6 +484,9 @@ class ModemMonitor(
     /** The bands the modem's hardware has, by technology ("lte" → 1, 3, 7…); empty until read with root. */
     val hardwareBands: Map<String, List<Int>> get() = qualcomm.hardwareBands
 
+    /** Whether the EFS/NV page can use the rootless Xiaomi path (Shizuku, when root is not in use). */
+    val rootlessEfsAvailable: Boolean get() = qualcomm.rootlessEfsAvailable
+
     val logs = LogStore(context)
 
     /** The session being recorded (or the last one); its log gets readings (raw with root), signalling and location. */
@@ -1964,17 +1967,24 @@ class ModemMonitor(
     }
 
     /** The modem's capability settings files, decoded (root, Qualcomm; read-only). */
-    suspend fun efsDecoded(): List<com.efira.app.modem.qc.EfsMisc.Item> = kotlinx.coroutines.withContext(Dispatchers.IO) { journaled("EFS settings read") { qualcomm.efsDecoded() } }
+    suspend fun efsDecoded(): List<com.efira.app.modem.qc.EfsMisc.Item> = journaled("EFS settings read") {
+        kotlinx.coroutines.runInterruptible(Dispatchers.IO) { qualcomm.efsDecoded() }
+    }
 
     /** Lists a directory of the modem's file system (root, Qualcomm; read-only). */
-    suspend fun efsList(path: String): com.efira.app.modem.qc.EfsListing = kotlinx.coroutines.withContext(Dispatchers.IO) { journaled("EFS list of $path") { qualcomm.efsListing(path) } }
+    suspend fun efsList(path: String): com.efira.app.modem.qc.EfsListing = journaled("EFS list of $path") {
+        kotlinx.coroutines.runInterruptible(Dispatchers.IO) { qualcomm.efsListing(path) }
+    }
 
     /** Reads up to [max] bytes of a modem file, null if absent (root, Qualcomm); [listed]: its listed size. */
-    suspend fun efsRead(path: String, max: Int = 65_536, listed: Int? = null): ByteArray? =
-        kotlinx.coroutines.withContext(Dispatchers.IO) { journaled("EFS read of $path") { qualcomm.efsRead(path, max, listed) } }
+    suspend fun efsRead(path: String, max: Int = 65_536, listed: Int? = null): ByteArray? = journaled("EFS read of $path") {
+        kotlinx.coroutines.runInterruptible(Dispatchers.IO) { qualcomm.efsRead(path, max, listed) }
+    }
 
     /** Stat of a modem file system path; null when nothing is there. */
-    suspend fun efsStat(path: String): com.efira.app.modem.qc.EfsStat? = kotlinx.coroutines.withContext(Dispatchers.IO) { journaled("EFS stat of $path") { qualcomm.efsStat(path) } }
+    suspend fun efsStat(path: String): com.efira.app.modem.qc.EfsStat? = journaled("EFS stat of $path") {
+        kotlinx.coroutines.runInterruptible(Dispatchers.IO) { qualcomm.efsStat(path) }
+    }
 
     /** Editor backend (root, Qualcomm): writes anywhere with the helper's flag; originals kept for undo (EfsEdits). */
     private val efsStore = object : com.efira.app.modem.qc.EfsStore {
@@ -1987,6 +1997,12 @@ class ModemMonitor(
         override fun chmod(path: String, mode: Int) = qualcomm.efsChmod(path, mode)
         override fun nvRead(item: Int, slot: Int) = qualcomm.nvItemRead(item, slot)
         override fun nvWrite(item: Int, slot: Int, content: ByteArray) = qualcomm.nvItemWrite(item, slot, content)
+        override fun directoryAt(path: String) = qualcomm.efsDirectoryAt(path)
+        override fun writeKeeping(path: String, content: ByteArray, item: Boolean, mode: Int): Boolean {
+            if (qualcomm.efsWriteKeeping(path, content, item, wide = true, mode = mode)) return true
+            write(path, content, item)
+            return false
+        }
     }
     private val efsEdits = com.efira.app.modem.qc.EfsEdits(File(context.filesDir, "modem/efs_edits"), efsStore)
 

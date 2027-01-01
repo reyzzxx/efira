@@ -208,8 +208,10 @@ internal fun CapsPage(services: com.efira.app.EfiraApp.Services, sim: ResolvedSi
     val nvram = source == SourceKind.MEDIATEK && agent != false
     // The logger's files without root (MediaTek): the log's status, also while it starts, beside the SIM and NVRAM.
     val logged = withoutRoot || source.shownAs == SourceKind.SHIZUKU && logHere
-    // Root reads Qualcomm logs and services or Shannon files; without root, Shizuku (shell user) reads only the SIM.
+    // Root reads Qualcomm logs and services or Shannon files; without root, Shizuku (shell user) reads the SIM and,
+    // on a Xiaomi Qualcomm phone, EFS/NV through the vendor radio hook.
     val shell = logged || source.shownAs == SourceKind.SHIZUKU && sim != null
+    val rootlessEfs = modem.rootlessEfsAvailable
     val visible = (source == SourceKind.QUALCOMM && sim != null) || shannon || mediatek || shell
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -514,7 +516,9 @@ internal fun CapsPage(services: com.efira.app.EfiraApp.Services, sim: ResolvedSi
     val efsPlace = remember { EfsPlace() }
     val nvramLock = remember { EfsLock() }
     LaunchedEffect(nvram, part) { if (source == SourceKind.MEDIATEK && !nvram && part == CapsPart.NV) part = CapsPart.MODEM }
-    LaunchedEffect(qualcommLog, part) { if (qualcommLog && part != CapsPart.CA && part != CapsPart.SIM) part = CapsPart.CA }
+    LaunchedEffect(qualcommLog, part, rootlessEfs) {
+        if (qualcommLog && part != CapsPart.CA && part != CapsPart.SIM && !(rootlessEfs && part == CapsPart.EFS)) part = CapsPart.CA
+    }
     LaunchedEffect(visible, part) {
         if (!visible || part != CapsPart.EFS) {
             efsLock.open = false
@@ -676,11 +680,18 @@ internal fun CapsPage(services: com.efira.app.EfiraApp.Services, sim: ResolvedSi
                 }
             } else if (shell) {
                 val logTabs = logged || unisocHere
+                val rootlessEfsHere = rootlessEfs && sim != null
                 val logPart = when {
-                    !logTabs -> CapsPart.SIM
-                    part == CapsPart.SIM || part == CapsPart.CA -> part
+                    !logTabs -> if (rootlessEfsHere && part == CapsPart.EFS) CapsPart.EFS else CapsPart.SIM
+                    part == CapsPart.SIM || part == CapsPart.CA || rootlessEfsHere && part == CapsPart.EFS -> part
                     part == CapsPart.NV && nvram -> part
                     else -> CapsPart.MODEM
+                }
+                if (!logTabs && rootlessEfsHere) {
+                    Segmented(
+                        listOf(Segment(CapsPart.SIM, "SIM"), Segment(CapsPart.EFS, "EFS")),
+                        logPart, { part = it }, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
+                    )
                 }
                 androidx.compose.animation.AnimatedVisibility(
                     logTabs,
@@ -705,6 +716,8 @@ internal fun CapsPage(services: com.efira.app.EfiraApp.Services, sim: ResolvedSi
                         }
                     } else if (shownPart == CapsPart.NV && source == SourceKind.MEDIATEK) {
                         Column(Modifier.weight(1f)) { MediatekNvramPart(modem, visible, nvramLock, nvram = modem.mtkNvramShell, root = false) }
+                    } else if (shownPart == CapsPart.EFS) {
+                        EfsBrowser(modem, visible, slot ?: 0, efsLock, efsPlace)
                     } else {
                         val simScroll = rememberScrollState()
                         Column(Modifier.weight(1f).verticalScroll(simScroll).padding(bottom = LocalCapsBottom.current)) {
@@ -727,7 +740,11 @@ internal fun CapsPage(services: com.efira.app.EfiraApp.Services, sim: ResolvedSi
                     Segmented(
                         (if (qualcommLog) emptyList() else listOf(Segment(CapsPart.MODEM, stringResource(R.string.modem_caps_modem)))) +
                             listOf(Segment(CapsPart.CA, "CA"), Segment(CapsPart.SIM, "SIM")) +
-                            if (qualcommLog) emptyList() else listOf(Segment(CapsPart.MBN, "MBN"), Segment(CapsPart.EFS, "EFS")),
+                            if (qualcommLog) {
+                                if (rootlessEfs && sim != null) listOf(Segment(CapsPart.EFS, "EFS")) else emptyList()
+                            } else {
+                                listOf(Segment(CapsPart.MBN, "MBN"), Segment(CapsPart.EFS, "EFS"))
+                            },
                         part, { part = it }, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
                     )
                 }
