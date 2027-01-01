@@ -223,11 +223,12 @@ static void put_lte_up(struct out *o, int i, long ms) {
     const int counted = S->lte_up.known, blocks = S->lte_up.blocks;
     if (blocks) {
         double all = 0;
-        for (int other = 0; other < SLOTS; other++) all += S->lte[other].win.sent_bytes;
+        for (int other = 0; other < SLOTS; other++) all += S->lte[other].win.sent_bytes + S->lte[other].previous.sent_bytes;
         if (w->sent_blocks) put(o, ",\"ul_mbps\":%.3f", mbps(S->lte_up.bytes.granted * w->sent_bytes / all, ms));
         put_mean(o, "ul_rbs", w->sent_rbs);
     } else if (counted) {
-        if (i == 0) put(o, ",\"ul_mbps\":%.3f", mbps(S->lte_up.bytes.granted, ms));
+        /* Without per-block logs the SIM total cannot be split across a PCell change. */
+        if (i == 0 && !c->previous.changed) put(o, ",\"ul_mbps\":%.3f", mbps(S->lte_up.bytes.granted, ms));
     } else {
         if (w->ul_blocks > 0) put(o, ",\"ul_mbps\":%.3f", mbps(w->ul_bytes, ms));
         put_mean(o, "ul_rbs", w->ul_rbs);
@@ -314,6 +315,12 @@ static void put_lte_carrier(struct out *o, int i, const struct lte_row *row, lon
     if (width < 0 && cell.pci >= 0 && lte_width_of(cell)) width = lte_width_of(cell);
     for (int k = 0; k < 6; k++)
         if (width == k || width == LTE_WIDTHS[k].blocks) put(o, ",\"bw\":%.1f", LTE_WIDTHS[k].mhz);
+    /* A swap can leave only the CA list naming the new SCell. The measured slot's data
+     * still counts in put_layers, but belongs to the cell that moved to the PCell. */
+    if (!row->live && row->listed && c->seen.at && c->seen.at >= S->window_start && !same_cell(cell, c->seen.cell)) {
+        put(o, ",\"tb\":0,\"mbps\":0.000,\"mbps_sched\":0.000}");
+        return;
+    }
     /* B193's levels; B179's filtered ones when B193 measured nothing of this cell in the window. */
     int filtered = !w->level[LTE_RSRP].n && w->filtered[LTE_RSRP].n && same_cell(w->filtered_cell, cell);
     for (int kind = 0; kind < LTE_LEVELS; kind++)
@@ -479,10 +486,14 @@ static const char *nr_mode(void) {
 
 static void put_nr_carrier(struct out *o, int i, const struct nr_row *row, int pcell, long now, long ms) {
     struct nr_carrier *carrier = &S->nr[i];
-    const struct nr_win *w = &carrier->win;
     const struct nr_cell *c = row[i].cfg;
     const struct nr_tb_info *tb = &carrier->tb;
     const struct cell cell = nr_row_cell(row, i);
+    /* A replacement can be configured before its first measurement. Only B887 can already
+     * identify its own blocks in a window still carrying the previous cell's measurements. */
+    static const struct nr_win empty;
+    int replaced = !row[i].live && carrier->seen.at && carrier->seen.at >= S->window_start && !nr_cell_is(c, carrier->seen.cell);
+    const struct nr_win *w = replaced ? &empty : &carrier->win;
     /* "pcell" only when it is known; otherwise the app decides. */
     put(o, "{\"cc\":%d,\"pcell\":%s,\"pci\":%d,\"arfcn\":%u", i, pcell < 0 ? "null" : pcell == i ? "true" : "false", cell.pci, cell.channel);
     /* Band: the configuration's, else for the PCell the one B823 named. Bandwidth and subcarrier spacing: the
@@ -514,7 +525,8 @@ static void put_nr_carrier(struct out *o, int i, const struct nr_row *row, int p
     if (w->have_csf) put(o, ",\"cqi\":%d,\"ri\":%d", w->cqi, w->ri);
     if (w->pmi.known) put(o, ",\"pmi\":[%d,%d,%d,%u,%u]", w->pmi.rank, w->pmi.cri, w->pmi.report, w->pmi.x2, w->pmi.x1);
 
-    put(o, ",\"tb\":%ld,\"mbps\":%.3f,\"mbps_sched\":%.3f", w->blocks, mbps(w->bytes_passed, ms), mbps(w->bytes, ms));
+    const struct nr_downlink *dl = nr_dl_matches(&carrier->win.dl, cell) ? &carrier->win.dl : &empty.dl;
+    put(o, ",\"tb\":%ld,\"mbps\":%.3f,\"mbps_sched\":%.3f", dl->blocks, mbps(dl->bytes_passed, ms), mbps(dl->bytes, ms));
     if (w->ul_blocks > 0) put(o, ",\"ul_mbps\":%.3f,\"ul_tb\":%ld", mbps(w->ul_bytes, ms), w->ul_blocks);
     put_mean(o, "ul_rbs", w->ul_rbs);
     put_mean(o, "ul_layers", w->ul_layers);
@@ -527,14 +539,14 @@ static void put_nr_carrier(struct out *o, int i, const struct nr_row *row, int p
     put_level(o, "ul_pucch", &carrier->held_sent[NR_PUCCH], nr_sent(w, NR_PUCCH), cell, now);
     put_level(o, "ul_srs", &carrier->held_sent[NR_SRS], nr_sent(w, NR_SRS), cell, now);
     put_percent(o, "ul_bler", w->ul_repeat_bytes, w->ul_bytes);
-    put_percent(o, "bler", w->decoded - w->decoded_passed, w->decoded);
-    if (w->blocks > 0) {
-        int receivers = most_counted(w->rx, 6);
-        put_mean(o, "mcs", w->mcs);
-        put_mean(o, "mcs_all", w->mcs_all);
-        put_mean(o, "rbs", w->rbs);
-        put_mean(o, "layers", w->layers);
-        put_used(o, "mod", w->mod, DL_MODS, DL_MOD_NAMES);
+    put_percent(o, "bler", dl->decoded - dl->decoded_passed, dl->decoded);
+    if (dl->blocks > 0) {
+        int receivers = most_counted(dl->rx, 6);
+        put_mean(o, "mcs", dl->mcs);
+        put_mean(o, "mcs_all", dl->mcs_all);
+        put_mean(o, "rbs", dl->rbs);
+        put_mean(o, "layers", dl->layers);
+        put_used(o, "mod", dl->mod, DL_MODS, DL_MOD_NAMES);
         if (receivers >= 0) put(o, ",\"rx\":%d", receivers + 1);
     }
     /* From the first B885 on in every line, so the rows it fills stay through seconds without a DCI. */
@@ -648,20 +660,26 @@ static void put_layers(struct out *o, long ms) {
     double mac[2][2] = { { 0 } }, megabits = 8.0 / (ms * 1000.0);
     for (const struct lte_carrier *c = S->lte; c < S->lte + SLOTS; c++) {
         /* LTE UL blocks do not mark retransmissions: B16D's retransmission share is subtracted. */
-        double fresh_share = c->win.pusch > 0 ? 1.0 - (double)c->win.pusch_repeats / c->win.pusch : 1.0;
-        blocks[0][0] += c->win.blocks;
-        blocks[0][1] += c->win.ul_blocks;
-        mac[0][0] += c->win.bytes_passed;
-        mac[0][1] += c->win.ul_bytes * fresh_share;
+        const struct lte_previous *p = &c->previous;
+        long pusch = c->win.pusch + p->pusch;
+        double fresh_share = pusch > 0 ? 1.0 - (double)(c->win.pusch_repeats + p->pusch_repeats) / pusch : 1.0;
+        blocks[0][0] += c->win.blocks + p->blocks;
+        blocks[0][1] += c->win.ul_blocks + p->ul_blocks;
+        mac[0][0] += c->win.bytes_passed + p->bytes_passed;
+        mac[0][1] += (c->win.ul_bytes + p->ul_bytes) * fresh_share;
     }
     if (S->lte_up.known) {
         blocks[0][1] = 1;
         mac[0][1] = S->lte_up.bytes.used;
     }
+    blocks[1][0] = S->nr_previous.blocks;
+    blocks[1][1] = S->nr_previous.ul_blocks;
+    mac[1][0] = S->nr_previous.bytes_passed;
+    mac[1][1] = S->nr_previous.ul_passed;
     for (const struct nr_carrier *c = S->nr; c < S->nr + NR_SLOTS; c++) {
-        blocks[1][0] += c->win.blocks;
+        blocks[1][0] += c->win.dl.blocks;
         blocks[1][1] += c->win.ul_blocks;
-        mac[1][0] += c->win.bytes_passed;
+        mac[1][0] += c->win.dl.bytes_passed;
         mac[1][1] += c->win.ul_bytes - c->win.ul_repeat_bytes;
     }
     for (int tech = 0; tech < 2; tech++) {
@@ -686,7 +704,11 @@ static void put_layers(struct out *o, long ms) {
 
 /* Restarts the SIM's window. */
 static void window_restart(long now) {
-    for (int i = 0; i < SLOTS; i++) memset(&S->lte[i].win, 0, sizeof S->lte[i].win);
+    for (int i = 0; i < SLOTS; i++) {
+        S->lte[i].win = (struct lte_win){ 0 };
+        S->lte[i].previous = (struct lte_previous){ 0 };
+    }
+    S->nr_previous = (struct nr_previous){ 0 };
     for (int i = 0; i < NR_SLOTS; i++) memset(&S->nr[i].win, 0, sizeof S->nr[i].win);
     S->beams.n = 0;
     S->serving_beams.n = 0;

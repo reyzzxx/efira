@@ -828,15 +828,35 @@ static int b193_subpackets(struct rest log, int count, struct lte_meas *found) {
     return 1;
 }
 
+/* B193 and B179 can each be the first measurement after a slot changes hands. */
+static void lte_measured_cell(struct lte_carrier *c, struct cell cell) {
+    if (c->seen.at && !same_cell(c->seen.cell, cell)) {
+        struct lte_previous *p = &c->previous;
+        p->changed = 1;
+        p->blocks += c->win.blocks;
+        p->bytes_passed += c->win.bytes_passed;
+        p->ul_blocks += c->win.ul_blocks;
+        p->ul_bytes += c->win.ul_bytes;
+        p->pusch += c->win.pusch;
+        p->pusch_repeats += c->win.pusch_repeats;
+        p->sent_blocks += c->win.sent_blocks;
+        p->sent_bytes += c->win.sent_bytes;
+        c->win = (struct lte_win){ 0 };
+        c->csf_at = c->hop.at = c->ul_antennas.at = 0;
+        memset(c->sent, 0, sizeof c->sent);
+    }
+    c->seen = (struct seen){ cell, now_ms() };
+}
+
 /* Adds a packet's findings for a carrier to its window, one sample of each level. A measured carrier is that cell
  * from now on, and its frame timing outlives the window (an idle cell is measured once per paging cycle). */
 static void b193_keep(struct lte_carrier *c, const struct lte_meas *m) {
+    if (m->have) lte_measured_cell(c, m->cell);
     for (int kind = 0; kind < LTE_LEVELS; kind++) {
         if (m->have >> kind & 1) mean_add(&c->win.level[kind], m->v[kind]);
         for (int rx = 0; rx < LTE_RX_CHAINS; rx++)
             if (m->have_rx[kind] >> rx & 1) mean_add(&c->win.level_rx[kind][rx], m->rx[kind][rx]);
     }
-    if (m->have) c->seen = (struct seen){ m->cell, now_ms() };
     if (!m->timed) return;
     c->timed = (struct seen){ m->cell, now_ms() };
     memcpy(c->timing, m->timing, sizeof c->timing);
@@ -892,12 +912,15 @@ static inline void lte_up_settle(void) {
     modem_up.logged /= 2;
     for (int i = 0; i < SIMS; i++) {
         modem_up.asked += modem_up.of[i].granted;
-        for (int c = 0; c < SLOTS; c++) modem_up.logged += sims[i].lte[c].win.sent_bytes;
+        for (int c = 0; c < SLOTS; c++) modem_up.logged += sims[i].lte[c].win.sent_bytes + sims[i].lte[c].previous.sent_bytes;
     }
     for (int i = 0; i < SIMS; i++) {
         double sent = 0;
         long blocks = 0;
-        for (int c = 0; c < SLOTS; c++) sent += sims[i].lte[c].win.ul_bytes, blocks += sims[i].lte[c].win.sent_blocks;
+        for (const struct lte_carrier *c = sims[i].lte; c < sims[i].lte + SLOTS; c++) {
+            sent += c->win.ul_bytes + c->previous.ul_bytes;
+            blocks += c->win.sent_blocks + c->previous.sent_blocks;
+        }
         sims[i].lte_up.known = thinned && modem_up.of[i].granted > sent;
         sims[i].lte_up.blocks = sims[i].lte_up.known && blocks && 2 * modem_up.logged >= modem_up.asked;
         sims[i].lte_up.bytes = modem_up.of[i];
@@ -1003,12 +1026,11 @@ static void b179(const uint8_t *p, int n) {
         in_list = listed->known && listed->state != 0 && same_cell(listed->cell, cell);
     }
     if (slot > 0 && ca_list_current() && !in_list) return;
+    lte_measured_cell(c, cell);
     struct lte_win *w = &c->win;
-    if (w->filtered[LTE_RSRP].n && !same_cell(w->filtered_cell, cell)) w->filtered[LTE_RSRP] = w->filtered[LTE_RSRQ] = (struct mean){ 0, 0 };
     w->filtered_cell = cell;
     mean_add(&w->filtered[LTE_RSRP], rsrp);
     if (between(rsrq, -40, 0)) mean_add(&w->filtered[LTE_RSRQ], rsrq);
-    c->seen = (struct seen){ cell, now_ms() };
     if (slot > 0) S->scells_measured = 1;
 }
 

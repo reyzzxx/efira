@@ -318,6 +318,21 @@ static int b887_mhz(unsigned code, int fr2, int whole) {
     return code < 6 ? 5 * ((int)code + 1) : code < 13 ? 10 * ((int)code - 2) : 0;
 }
 
+/* B887 may name the new cell before B97F measures it. Keep its downlink separate from the
+ * measurement window. Older versions only give PCI; a configured carrier can have two channel names. */
+static int nr_dl_matches(const struct nr_downlink *dl, struct cell cell) {
+    if (dl->cell.pci != cell.pci) return 0;
+    if (!dl->cell.channel || !cell.channel || dl->cell.channel == cell.channel) return 1;
+    const struct nr_cell *cfg = nr_config_of(cell);
+    return cfg && nr_cell_is(cfg, dl->cell);
+}
+
+static void nr_dl_finish(struct nr_downlink *dl) {
+    S->nr_previous.blocks += dl->blocks;
+    S->nr_previous.bytes_passed += dl->bytes_passed;
+    *dl = (struct nr_downlink){ 0 };
+}
+
 /* One block of a B887 record. Every block counts for the BLER, only the phone's own (RNTI kinds 0 and 3) for the rest.
  * The block names its cell; if no carrier is known to be that cell, the block's own carrier field is used. Where it
  * gives a PCI without a channel, that field comes first and the cell is the one the carrier is measured as. A
@@ -330,7 +345,9 @@ static void b887_block(const int32_t *L, const uint8_t *b) {
     if (carrier < 0) carrier = nr_log_carrier(f_get(b, L[B887_SCELL]));
     if (carrier < 0) return;
     if (!f_has(L[B887_ARFCN]) && S->nr[carrier].seen.cell.pci == cell.pci) cell = S->nr[carrier].seen.cell;
-    struct nr_win *w = &S->nr[carrier].win;
+    struct nr_downlink *w = &S->nr[carrier].win.dl;
+    if ((w->blocks || w->decoded) && !nr_dl_matches(w, cell)) nr_dl_finish(w);
+    w->cell = cell;
     const int passed = f_get(b, L[B887_PASS]) == 1;    /* where it is a code: 1 passed, 0 and 2 not acknowledged */
     w->decoded += bytes;
     if (passed) w->decoded_passed += bytes;
@@ -659,6 +676,14 @@ static int nr_climbing(double rsrp, double rsrq, const double *best) { return be
 static void b97f_serving(const int32_t *L, const struct b97f_layer *layer, struct cell cell, double rsrp, double rsrq, double snr,
                          const uint8_t *beams, int count) {
     struct nr_carrier *c = &S->nr[layer->carrier];
+    if (c->seen.at && !same_cell(c->seen.cell, cell)) {
+        S->nr_previous.ul_blocks += c->win.ul_blocks;
+        S->nr_previous.ul_passed += c->win.ul_bytes - c->win.ul_repeat_bytes;
+        if (!nr_dl_matches(&c->win.dl, cell)) nr_dl_finish(&c->win.dl);
+        c->win = (struct nr_win){ .dl = c->win.dl };
+        c->ll1_snr_at = 0;
+        c->beam_left_out = 0;
+    }
     const uint8_t *beam = f_has(L[B97F_BEAM_RSRP]) ? b97f_serving_beam(L, layer->serving_ssb, beams, count) : NULL;
     if (f_has(L[B97F_CELL_SSB])) {
         rsrp = beam ? q7(f_get(beam, L[B97F_BEAM_RSRP])) : 0;
