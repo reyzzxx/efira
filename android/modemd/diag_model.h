@@ -219,6 +219,12 @@ struct csf { int cqi[2], pmi, ri; };
 /* An LTE carrier: [0] the PCell, [n] the SCell the modem carries as n. */
 struct lte_carrier {
     struct lte_win win;
+    /* Earlier cells in this slot still count towards the SIM's MAC rates. The uplink retransmission
+     * share is estimated over the entire slot window, including those cells. */
+    struct lte_previous {
+        long blocks, bytes_passed, ul_blocks, ul_bytes, pusch, pusch_repeats, sent_blocks, sent_bytes;
+        int changed;
+    } previous;
     struct seen seen;                 /* the cell it was last measured as */
     struct ca_cell listed;            /* what B184 lists under it */
     struct held held[LTE_LEVELS], held_rx[LTE_LEVELS][LTE_RX_CHAINS];
@@ -290,13 +296,18 @@ enum { BY_B884, BY_B8D2, NR_POWER_LOGS };
 enum { DCI_LEVELS = 5, DCI_FORMATS = 4 };
 
 /* One NR carrier over a window. */
-struct nr_win {
+struct nr_downlink {
+    struct cell cell;
     /* B887: DL transport blocks addressed to the phone, as for LTE; rx[i]: those received with i + 1 receivers
      * (rx[5]: six, the modem's "4x6"; it has no code for five) */
     long blocks, bytes, bytes_passed, mod[DL_MODS], rx[6];
     /* The bytes of every block of the carrier, whatever its RNTI, and of those that passed: the BLER is their share. */
     long decoded, decoded_passed;
     struct mean mcs, mcs_all, rbs, layers;
+};
+
+struct nr_win {
+    struct nr_downlink dl;
     /* B883: PUSCH blocks, retransmitted bytes among them, and one sample per block of the uplink values */
     long ul_blocks, ul_bytes, ul_repeat_bytes, ul_mod[UL_MODS];
     struct mean ul_rbs, ul_layers, ul_mcs;
@@ -404,6 +415,7 @@ struct sim_state {
     int lte_widths_next;
 
     struct nr_carrier nr[NR_SLOTS];
+    struct nr_previous { long blocks, bytes_passed, ul_blocks, ul_passed; } nr_previous;
     struct ta nr_ta;
     struct nr_cell nr_cfg[NR_SLOTS];  /* replaced by every B825; empty: idle, or no NR; in idle maybe the camped cell */
     long nr_cfg_at;                   /* when the last B825 came; 0: none yet */
