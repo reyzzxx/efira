@@ -1997,6 +1997,12 @@ class ModemMonitor(
         override fun chmod(path: String, mode: Int) = qualcomm.efsChmod(path, mode)
         override fun nvRead(item: Int, slot: Int) = qualcomm.nvItemRead(item, slot)
         override fun nvWrite(item: Int, slot: Int, content: ByteArray) = qualcomm.nvItemWrite(item, slot, content)
+        override fun directoryAt(path: String) = qualcomm.efsDirectoryAt(path)
+        override fun writeKeeping(path: String, content: ByteArray, item: Boolean, mode: Int): Boolean {
+            if (qualcomm.efsWriteKeeping(path, content, item, wide = true, mode = mode)) return true
+            write(path, content, item)
+            return false
+        }
     }
     private val efsEdits = com.efira.app.modem.qc.EfsEdits(File(context.filesDir, "modem/efs_edits"), efsStore)
 

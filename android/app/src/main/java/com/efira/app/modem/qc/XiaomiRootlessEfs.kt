@@ -501,10 +501,12 @@ internal class XiaomiRootlessEfs(private val gate: Gate = ShizukuGate) {
         var result = statCall(EFS_LSTAT, path)
         var stat = result?.first
         var err = result?.second ?: -1
+        var fromLstat = stat != null
         if (stat == null) {
             result = statCall(EFS_STAT, path)
             stat = result?.first
             err = result?.second ?: -1
+            fromLstat = false
             if (stat == null) {
                 if (err == 2) return null
                 if (err == -1 || err == 0) refused("stat", -1)
@@ -516,8 +518,28 @@ internal class XiaomiRootlessEfs(private val gate: Gate = ShizukuGate) {
                 stat = stat.copy(size = through.first!!.size, links = through.first!!.links)
             }
         }
-        val link = efsReadLink(path)
+        // Only a link needs its target read; the modem reports other kinds' mode, size and time already.
+        val link = if (!fromLstat || (stat.mode and EfsEntry.KIND) == EfsEntry.LINK) efsReadLink(path) else null
         return EfsStat(stat.mode, stat.size, stat.mtime.toLong(), link)
+    }
+
+    /** Whether [path] is a directory: false when absent, throws when it is a file (one LSTAT on the common path). */
+    fun efsDirectoryAt(path: String): Boolean = synchronized(lock) {
+        var result = statCall(EFS_LSTAT, path)
+        var stat = result?.first
+        var err = result?.second ?: -1
+        if (stat == null) {
+            result = statCall(EFS_STAT, path)
+            stat = result?.first
+            err = result?.second ?: -1
+            if (stat == null) {
+                if (err == 2) return false
+                if (err == -1 || err == 0) refused("stat", -1)
+                refused("stat", err)
+            }
+        }
+        if (stat.mode and EfsEntry.KIND != EfsEntry.FOLDER) throw IOException("$path is a file")
+        true
     }
 
     fun efsSpace(): EfsSpace? = synchronized(lock) {
@@ -615,28 +637,47 @@ internal class XiaomiRootlessEfs(private val gate: Gate = ShizukuGate) {
         return failure
     }
 
-    fun efsWrite(path: String, content: ByteArray, item: Boolean, wide: Boolean): Unit = synchronized(lock) {
+    fun efsWrite(path: String, content: ByteArray, item: Boolean, wide: Boolean, mode: Int = -1): Unit = synchronized(lock) {
         if (!(if (wide) sane(path) && !path.endsWith("/") else writable(path))) throw EfsFailure("path not allowed", 0)
         val regular = !item
         if (content.isEmpty() && !(wide && regular)) throw EfsFailure("bad size", 0)
         if (!regular && content.size > EFS_PUT_MAX) throw EfsFailure("bad size", 0)
         if (!regular && !wide && content.size > EFS_WRITE_MAX) throw EfsFailure("bad size", 0)
-        mkdirs(path)
+        val fileMode = if (mode >= 0) mode and EFS_PERMISSIONS else 0x1B6 /* 0666 */
+        // Missing directories are made on demand: the usual path already exists, so trying the write first saves a
+        // chain of MKDIR round-trips (each an event 66 hook exchange).
         unlink(path)
         if (!regular) {
-            val err = putFile(path, content)
+            var err = putFile(path, content)
+            if (err != 0) {
+                mkdirs(path)
+                err = putFile(path, content)
+            }
             if (err != 0) refused("put", err)
+            if (mode >= 0) {
+                val chmodErr = chmod(path, fileMode)
+                if (chmodErr != 0) refused("chmod", chmodErr)
+            }
             return
         }
+        fun writePiece(at: Int, piece: Int): Int {
+            val first = writeFile(path, at, fileMode, content, at, piece)
+            if (first == 0) return 0
+            if (at == 0) {
+                mkdirs(path)
+                return writeFile(path, at, fileMode, content, at, piece)
+            }
+            return first
+        }
         if (content.isEmpty()) {
-            val err = writeFile(path, 0, 0x1B6 /* 0666 */, content, 0, 0)
+            val err = writePiece(0, 0)
             if (err != 0) refused("write", err)
             return
         }
         var at = 0
         while (at < content.size) {
             val piece = minOf(content.size - at, EFS_WIDE_MAX)
-            val err = writeFile(path, at, 0x1B6 /* 0666 */, content, at, piece)
+            val err = writePiece(at, piece)
             if (err != 0) refused("write", err)
             at += piece
         }
@@ -815,7 +856,7 @@ internal class XiaomiRootlessEfs(private val gate: Gate = ShizukuGate) {
         const val EFS_DIR_MAX = 20_000
         const val EFS_PERMISSIONS = 0xFFF // 07777
         const val NV_BYTES = 128
-        const val EVENT66_GAP_MS = 500L
+        const val EVENT66_GAP_MS = 100L // shorter gaps (50 ms and below) lose hook responses
         val SERIAL = Regex("sendCommMsg: serial (\\d+)")
         val BYTE_ARRAY = Regex("byte_array=\\[([^\\]]*)]")
 

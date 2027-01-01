@@ -350,6 +350,14 @@ class QualcommSource(
         return EfsStat(reply.optInt("mode"), reply.optInt("size", -1), reply.optLong("mtime"), reply.optString("link").ifEmpty { null })
     }
 
+    /** Whether [path] is a directory: false when absent, throws when it is a file (for the editor). */
+    fun efsDirectoryAt(path: String): Boolean {
+        rootlessEfs()?.let { return it.efsDirectoryAt(path) }
+        val now = efsStat(path) ?: return false
+        if (!now.directory) throw IOException("$path is a file")
+        return true
+    }
+
     /**
      * Writes a modem file system file via the DIAG helper: an NV item file by default, a regular one with [item] false.
      * Only small files under /nv/item_files/, except the editor's [wide] writes, which go anywhere and write regular
@@ -367,6 +375,15 @@ class QualcommSource(
             efsAsk(body)
             at += piece
         } while (at < content.size)
+    }
+
+    /**
+     * Writes [content] and leaves [mode] on it when the rootless Xiaomi path can do both; false on the helper path,
+     * which still has to [efsWrite] and restore the permissions.
+     */
+    fun efsWriteKeeping(path: String, content: ByteArray, item: Boolean, wide: Boolean, mode: Int): Boolean {
+        rootlessEfs()?.let { it.efsWrite(path, content, item, wide, mode); return true }
+        return false
     }
 
     /** Removes an NV item file (back to default); no-op if absent. [wide]: any file, or an empty [directory]. */

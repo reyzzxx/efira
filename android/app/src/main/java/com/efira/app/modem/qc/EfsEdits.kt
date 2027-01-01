@@ -16,6 +16,22 @@ interface EfsStore {
     fun chmod(path: String, mode: Int)
     fun nvRead(item: Int, slot: Int): NvItem
     fun nvWrite(item: Int, slot: Int, content: ByteArray): Int
+
+    /** Whether [path] is a directory: false when absent, throws when it is something else. */
+    fun directoryAt(path: String): Boolean {
+        val now = stat(path) ?: return false
+        if (!now.directory) throw IOException("$path is a file")
+        return true
+    }
+
+    /**
+     * Writes [content] and leaves [mode] on the file when the backend can do both; true when the permissions are
+     * already [mode]. False when the caller has to restore them ([write] has been done).
+     */
+    fun writeKeeping(path: String, content: ByteArray, item: Boolean, mode: Int): Boolean {
+        write(path, content, item)
+        return false
+    }
 }
 
 /**
@@ -50,6 +66,8 @@ class EfsKept(val target: String, val kind: Kind, val at: Long, val size: Int, i
 class EfsEdits(private val dir: File, private val store: EfsStore, private val clock: () -> Long = System::currentTimeMillis) {
     private val indexFile get() = File(dir, "index.json")
     private var index: MutableList<EfsKept>? = null
+    /** Directories already seen to exist, so repeated writes do not stat every parent again. */
+    private val foldersKnown = HashSet<String>()
 
     /** Saved originals, newest first. */
     @Synchronized
@@ -66,9 +84,12 @@ class EfsEdits(private val dir: File, private val store: EfsStore, private val c
         if (now?.link != null) throw IOException("$path is a link to ${now.link}: open that file")
         keepAbove(path)
         if (now == null) keepAbsent(path) else keepFile(path, now.size, now.item, now.permissions)
-        store.write(path, content, item)
         // Rewriting resets permissions; restore them if the file keeps its kind (item or regular).
-        if (now != null && now.item == item) permit(path, now.permissions)
+        if (now != null && now.item == item) {
+            if (!store.writeKeeping(path, content, item, now.permissions)) permit(path, now.permissions)
+        } else {
+            store.write(path, content, item)
+        }
     }
 
     /** Sets the permission bits of the file or directory at [path], saving the current ones first. */
@@ -98,6 +119,7 @@ class EfsEdits(private val dir: File, private val store: EfsStore, private val c
         keepAbove(path)
         keepAbsent(path)
         store.mkdir(path)
+        foldersKnown.clear()
     }
 
     /** Deletes the file or whole directory at [path]; returns the number of files deleted (0: nothing was there). */
@@ -141,6 +163,7 @@ class EfsEdits(private val dir: File, private val store: EfsStore, private val c
             store.delete(folder, true)
             asBefore(folder)
         }
+        foldersKnown.clear()
         return files.size
     }
 
@@ -185,6 +208,7 @@ class EfsEdits(private val dir: File, private val store: EfsStore, private val c
                 failure = failure ?: "${kept.label}: ${error.message ?: error.javaClass.simpleName}"
             }
         }
+        foldersKnown.clear()
         return failure
     }
 
@@ -237,10 +261,10 @@ class EfsEdits(private val dir: File, private val store: EfsStore, private val c
         for (part in parts) {
             folder += "/$part"
             if (loaded().any { it.target == folder }) continue
-            if (!missing) {
-                val now = store.stat(folder)
-                if (now != null && !now.directory) throw IOException("$folder is a file")
-                missing = now == null
+            if (!missing && folder !in foldersKnown) {
+                val directory = store.directoryAt(folder)
+                missing = !directory
+                if (directory) foldersKnown += folder
             }
             if (missing) keepAbsent(folder)
         }
