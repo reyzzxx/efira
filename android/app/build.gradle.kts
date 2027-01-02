@@ -42,7 +42,8 @@ val buildCommit: String = git("rev-parse", "--short=8", "HEAD")?.takeIf { it.isN
 // name. A published source snapshot has a single commit, so it stores the count in version.properties (build=<n>).
 val snapshotBuild: Int? = rootProject.file("version.properties").takeIf { it.isFile }
     ?.let { file -> Properties().apply { file.inputStream().use { load(it) } }.getProperty("build")?.trim()?.toIntOrNull() }
-val commitCount: Int = snapshotBuild ?: git("rev-list", "--count", "HEAD")?.toIntOrNull() ?: 1
+val forkCommits: Int = git("rev-list", "--count", "HEAD")?.toIntOrNull() ?: 1
+val commitCount: Int = (snapshotBuild ?: 0) + forkCommits
 val versionLabel = "1.95-beta"
 
 // Machine-local values, never in git: the SDK path and the efira.* keys below.
@@ -125,18 +126,24 @@ android {
 
     buildTypes {
         debug {
-            applicationIdSuffix = ".debug"
-            versionNameSuffix = "-debug"
+            applicationIdSuffix = ".anatel.debug"
+            versionNameSuffix = "-anatel-debug"
             val channel = if (debugChannel) "debug" else ""
             buildConfigField("String", "UPDATE_CHANNEL", "\"$channel\"")
             buildConfigField("String", "UPDATE_BASE", "\"${if (debugChannel) "https://efira.app/android/debug/$debugFolder/" else ""}\"")
             manifestPlaceholders["updateChannel"] = channel
         }
         release {
-            val channel = if (updateFolder != null) "release" else ""
-            buildConfigField("String", "UPDATE_CHANNEL", "\"$channel\"")
-            buildConfigField("String", "UPDATE_BASE", "\"${if (updateFolder != null) "https://efira.app/android/$updateFolder/" else ""}\"")
-            manifestPlaceholders["updateChannel"] = channel
+            applicationIdSuffix = ".anatel"
+            versionNameSuffix = "-anatel"
+            val updateBase = if (updateFolder != null) {
+                "https://efira.app/android/$updateFolder/"
+            } else {
+                "https://github.com/amorim/efira/releases/latest/download/"
+            }
+            buildConfigField("String", "UPDATE_CHANNEL", "\"release\"")
+            buildConfigField("String", "UPDATE_BASE", "\"$updateBase\"")
+            manifestPlaceholders["updateChannel"] = "release"
             isMinifyEnabled = profileCapture == null
             isShrinkResources = profileCapture == null
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")

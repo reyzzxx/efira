@@ -1,0 +1,138 @@
+name: Daily Anatel Data Cache
+
+# Triggered daily at 12:00 PM GMT-3 (15:00 UTC) via workflow_dispatch from the Oracle VM cron job
+# (GitHub Actions scheduled cron runs on shared free runners are delayed 4–9 hours at peak UTC times).
+on:
+  workflow_dispatch:
+    inputs:
+      sei_force_backfill:
+        description: 'Ignore previous sei-cache.json.xz and re-run full SEI backfill'
+        type: boolean
+        default: false
+      sei_backfill_days:
+        description: 'Initial SEI backfill window in days (used when no prior SEI cache exists or force backfill is checked)'
+        type: string
+        default: '365'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: anatel-data-cache
+  cancel-in-progress: false
+
+jobs:
+  build-cache:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Download & build compressed Anatel binary cache
+        id: build_cache
+        env:
+          SEI_FORCE_BACKFILL: ${{ inputs.sei_force_backfill || 'false' }}
+          SEI_BACKFILL_DAYS: ${{ inputs.sei_backfill_days || '365' }}
+        run: |
+          set -o pipefail
+          EXTRA_ARGS=""
+          if [ "$SEI_FORCE_BACKFILL" = "true" ]; then
+            EXTRA_ARGS="--sei-force-backfill"
+          fi
+          python3 scripts/build_anatel_cache.py \
+            --out-dir dist \
+            --parse-workers 4 \
+            --sei-workers 12 \
+            --sei-backfill-days "$SEI_BACKFILL_DAYS" \
+            --retries 5 \
+            --min-sites 50000 \
+            --max-uf-drop 200 \
+            --max-uf-drop-override SP=1000 \
+            --preset 6 \
+            $EXTRA_ARGS 2>&1 | tee build.log
+          ls -lh dist/
+          cat dist/anatel-manifest.json
+
+      - name: Publish rolling anatel-data release
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="anatel-data"
+          TITLE="Anatel Preloaded Database (Daily Cache)"
+          BODY="Automatically generated daily at 12:00 (GMT-3) from Anatel Licenciamento (all 27 Brazilian states) merged with pending cell site filings from Anatel SEI.
+          Used by Efira Anatel to load all ~118k+ cell sites in seconds."
+
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "$TITLE" --notes "$BODY" --prerelease --latest=false
+          fi
+
+          # Upload data blobs first and manifest LAST so clients never read a manifest pointing to a missing file.
+          # Retry transient GitHub release upload errors (5xx / connection reset / asset collision).
+          upload_with_retry() {
+            local file="$1"
+            for attempt in 1 2 3 4; do
+              echo "Uploading ${file} (attempt ${attempt}/4)..."
+              if gh release upload "$TAG" "$file" --clobber; then
+                return 0
+              fi
+              sleep $((attempt * 5))
+            done
+            echo "ERROR: Failed to upload ${file} after 4 attempts" >&2
+            return 1
+          }
+
+          upload_with_retry dist/anatel-sites.bin.xz
+          upload_with_retry dist/sei-cache.json.xz
+          upload_with_retry dist/anatel-manifest.json
+
+      - name: Prepare failure log excerpt
+        id: fail_log
+        if: failure()
+        run: |
+          {
+            echo "log<<EOF"
+            if [ -f build.log ]; then
+              tail -n 80 build.log
+            else
+              echo "(build.log not created)"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Notify on Telegram if cache build failed
+        if: failure() && env.TELEGRAM_BOT_TOKEN != '' && env.TELEGRAM_CHAT_ID != ''
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          LOG_EXCERPT: ${{ steps.fail_log.outputs.log }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          run_url = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+          log = os.environ.get("LOG_EXCERPT", "").strip()[-2800:]
+          text = (
+              "❌ Efira Anatel: Daily cache build FAILED\n"
+              "No file was published; previous valid cache remains intact.\n\n"
+              f"Run: {run_url}\n\n"
+              f"{log}"
+          )
+          payload = json.dumps({
+              "chat_id": os.environ["TELEGRAM_CHAT_ID"],
+              "text": text[:4096],
+              "disable_web_page_preview": True,
+          }).encode("utf-8")
+          req = urllib.request.Request(
+              f"https://api.telegram.org/bot{os.environ['TELEGRAM_BOT_TOKEN']}/sendMessage",
+              data=payload,
+              headers={"Content-Type": "application/json"},
+          )
+          urllib.request.urlopen(req, timeout=20).read()
+          PY

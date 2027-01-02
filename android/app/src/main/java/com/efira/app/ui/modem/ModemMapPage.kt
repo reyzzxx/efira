@@ -205,6 +205,14 @@ internal fun ModemMapPage(
     val engine = host.engine
     val settings = services.settings
     val handovers by settings.modemMapHandovers.state.collectAsStateWithLifecycle()
+    var anatelOpenedInBare by remember { mutableStateOf(false) }
+    val anatel = com.efira.app.anatel.ui.rememberAnatelMapController(
+        services.anatel, engine, state, sim, session,
+        onSiteOpened = {
+            host.following = false
+            anatelOpenedInBare = true
+        },
+    )
     LaunchedEffect(handovers) { engine.setModemHandovers(handovers) }
     val metric by settings.modemMapMetric.state.collectAsStateWithLifecycle()
     val nsaChoice by settings.modemMapNsaLeg.state.collectAsStateWithLifecycle()
@@ -889,8 +897,23 @@ internal fun ModemMapPage(
     }
     val bareNow by androidx.compose.runtime.rememberUpdatedState(bare)
     val toBare by androidx.compose.runtime.rememberUpdatedState(onBare)
+    LaunchedEffect(anatelOpenedInBare) {
+        if (anatelOpenedInBare) {
+            if (bareThen) told = true
+            anatelOpenedInBare = false
+        }
+    }
     DisposableEffect(engine) {
-        engine.onModemMapClick = { if (bareNow && told) untell() else toBare(!bareNow) }
+        engine.onModemMapClick = {
+            if (anatel.hasCardOpen) {
+                anatel.closeCard()
+                if (bareNow) told = false
+            } else if (bareNow && told) {
+                untell()
+            } else {
+                toBare(!bareNow)
+            }
+        }
         onDispose { engine.onModemMapClick = null }
     }
 
@@ -926,6 +949,13 @@ internal fun ModemMapPage(
     // lambda handed over instead keeps one instance and swaps its body; its call to recompose the head is dropped while
     // the head's new group is not yet in the slot table (IGNORED), and the lambda then forgets the head for good. A state
     // read stays observed and is retried on the next change; equal values write nothing.
+    val remoteDevices by settings.remoteDevices.state.collectAsStateWithLifecycle()
+    val activeRemoteId by settings.activeRemoteDeviceId.state.collectAsStateWithLifecycle()
+    val remoteStatus by services.modem.remoteStatus.collectAsStateWithLifecycle()
+    val showDeviceSwitcher = cursor?.log == null && remoteDevices.isNotEmpty()
+    val activeRemoteDevice = remember(remoteDevices, activeRemoteId, cursor?.log) {
+        if (cursor?.log != null) null else activeRemoteId?.let { id -> remoteDevices.firstOrNull { it.id == id } }
+    }
     val mode = sim?.let { modeTitle(it, state.source) }
     val title by androidx.compose.runtime.rememberUpdatedState(
         MapTitle(
@@ -935,6 +965,11 @@ internal fun ModemMapPage(
             lockHeld = cursor != null,
             gps = if (spoofed != null) GpsSource.NETWORK else gps,
             spoofed = spoofed != null,
+            remoteDevices = if (showDeviceSwitcher) remoteDevices else emptyList(),
+            activeRemoteId = if (showDeviceSwitcher) activeRemoteId else null,
+            remoteStatus = remoteStatus,
+            onSelectRemote = { settings.activeRemoteDeviceId.set(it) },
+            remoteActive = activeRemoteDevice != null,
         ),
     )
     val planLayer: (@Composable () -> Unit)? = indoorUi?.let { ui ->
@@ -1026,7 +1061,7 @@ internal fun ModemMapPage(
             if (fileShown != null) lastFile[0] = fileShown
             // Reads the bars' height (which changes every frame of a bar's animation) only while a panel sits on them.
             val setting = placing != null || aiming != null
-            val barsRoom = if (fileShown != null || setting || cellsOpen || gpsTest || searching) overBars() else overBar
+            val barsRoom = if (fileShown != null || anatel.hasCardOpen || setting || cellsOpen || gpsTest || searching) overBars() else overBar
             val room = with(density) { (rootHeight - top).coerceAtLeast(0).toDp() } - barsRoom - 8.dp - GPS_TEST_MAP_STRIP
             val panelPlace = Modifier
                 .align(Alignment.BottomCenter)
@@ -1093,6 +1128,32 @@ internal fun ModemMapPage(
                         onName = { name: String -> cellFiles.setName(nodes, name) }.takeIf { own.isNotEmpty() },
                         onAim = { aim(AimingSite(shown.site.mast, collected.firstNotNullOfOrNull { it.cell.named }, collected, fileDetails)) }.takeIf { collected.any { it.aimable } },
                         onClose = { fileOpen = null },
+                    )
+                }
+            }
+            PanelSlot(fileShown == null && anatel.hasCardOpen, panelPlace) {
+                GlassBox(
+                    colors.glassPanel, RoundedCornerShape(16.dp),
+                    Modifier
+                        .heightIn(max = room.coerceAtLeast(GPS_TEST_MIN))
+                        .onGloballyPositioned { if (anatel.hasCardOpen && !inShot()) bottom = it.boundsInRoot().top.toInt() },
+                    shadow = 8.dp,
+                    cached = true,
+                ) {
+                    com.efira.app.anatel.ui.AnatelSiteCard(
+                        sites = anatel.openedSites,
+                        initialStationId = anatel.openedStationId,
+                        selectedTech = anatel.selectedTech,
+                        collapsed = anatel.cardCollapsed,
+                        catalog = anatel.store.catalog,
+                        estimation = anatel.estimation,
+                        onSelectCandidate = anatel::selectSite,
+                        onSelectTech = { anatel.selectedTech = it },
+                        onToggleCollapsed = { anatel.cardCollapsed = !anatel.cardCollapsed },
+                        onClose = {
+                            anatel.closeCard()
+                            if (bareNow) told = false
+                        },
                     )
                 }
             }
@@ -1269,7 +1330,7 @@ internal fun ModemMapPage(
                     )
                 }
             }
-            val plain = fileShown == null && !setting && !cellsOpen && !gpsTest && !searching
+            val plain = fileShown == null && !anatel.hasCardOpen && !setting && !cellsOpen && !gpsTest && !searching
             var legendAt by remember { mutableStateOf(0f to 0f) }
             var buttonsAt by remember { mutableStateOf(0f to 0f) }
             // The credits line stands over the flag button, whose height animates; a panel in their place has none.
@@ -1358,6 +1419,18 @@ internal fun ModemMapPage(
                         LabelsRow(values, speedDown, speedUp, settings)
                         MenuSeparator()
                         FilesMenuSection(cellFiles, fileActions, settings.modemOnMap, settings.modemMapLink)
+                        MenuSeparator()
+                        com.efira.app.anatel.ui.AnatelMenuSection(
+                            store = services.anatel,
+                            onOpenFilters = {
+                                layersOpen = false
+                                anatel.filterSheetOpen = true
+                            },
+                            onOpenSync = {
+                                layersOpen = false
+                                anatel.syncSheetOpen = true
+                            },
+                        )
                     }
                 }
                 if (indoor != null && car == null) {
@@ -1396,6 +1469,7 @@ internal fun ModemMapPage(
                 }
             }
             if (indoorUi != null) IndoorSheets(indoorUi)
+            com.efira.app.anatel.ui.AnatelSheets(anatel, engine, state)
             MoreMenu(gpsOpen, menuTop, { gpsOpen = false }, endRoom = { head.mapCardRoom }) {
                 for (source in GpsSource.entries) {
                     MenuChoice(gpsIcon(source), stringResource(gpsName(source)), source == gps) {
@@ -1483,6 +1557,11 @@ private data class MapTitle(
     val lockHeld: Boolean,
     val gps: GpsSource,
     val spoofed: Boolean,
+    val remoteDevices: List<com.efira.app.remotemodem.RemoteDevice> = emptyList(),
+    val activeRemoteId: String? = null,
+    val remoteStatus: com.efira.app.remotemodem.RemoteModemStatus = com.efira.app.remotemodem.RemoteModemStatus(),
+    val onSelectRemote: (String?) -> Unit = {},
+    val remoteActive: Boolean = false,
 )
 
 @Composable
@@ -1526,8 +1605,26 @@ private fun MapTitleBar(
                 SatelliteMark(title.satellite, 14.dp)
                 Text(text, Modifier.weight(1f, fill = false), style = TITLE_MODE, color = colors.foreground, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             }
-            Row(Modifier.titleSide(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                SubtitleWithVoice(title.network, title.voice, title.gpsLost, TITLE_NETWORK, colors.mutedForeground, Modifier.weight(1f, fill = false))
+            Row(Modifier.titleSide(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (title.remoteDevices.isNotEmpty()) {
+                    com.efira.app.remotemodem.RemoteDeviceSwitcher(
+                        devices = title.remoteDevices,
+                        activeId = title.activeRemoteId,
+                        status = title.remoteStatus,
+                        onSelect = title.onSelectRemote,
+                        compact = true,
+                    )
+                }
+                val networkText = title.network.ifEmpty {
+                    if (!title.remoteActive) ""
+                    else when {
+                        title.remoteStatus.connected -> stringResource(R.string.remote_status_live)
+                        title.remoteStatus.localNetworkBlocked -> stringResource(R.string.remote_local_network_short)
+                        title.remoteStatus.connecting -> stringResource(R.string.remote_status_connecting)
+                        else -> stringResource(R.string.remote_status_offline)
+                    }
+                }
+                SubtitleWithVoice(networkText, title.voice, title.gpsLost, TITLE_NETWORK, colors.mutedForeground, Modifier.weight(1f, fill = false))
                 // 12 dp keeps the network line at its 12 sp height.
                 AppIcon(R.drawable.ic_chevron_up, tint = colors.mutedForeground, size = 12.dp, modifier = Modifier.graphicsLayer { rotationZ = turn })
             }
